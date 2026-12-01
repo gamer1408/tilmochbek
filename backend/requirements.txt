@@ -1,6 +1,6 @@
 fastapi>=0.100.0
 uvicorn[standard]>=0.22.0
-yt-dlp>=2023.7.6
+yt-dlp[default]>=2025.10.22
 groq>=0.4.0
 openai>=1.0.0
 edge-tts>=6.1.9

@@ -25,17 +25,15 @@ def download_youtube_audio(url: str, job_dir: Path) -> Dict[str, Any]:
     ffmpeg_dir = _get_ffmpeg_dir()
 
     ydl_opts = {
-        'format': 'bestaudio[ext=m4a]/bestaudio/best',
+        'format': 'bestaudio[ext=m4a]/bestaudio/best/worst',
         'outtmpl': str(job_dir / 'raw_audio.%(ext)s'),
         'overwrites': True,
         'quiet': True,
         'no_warnings': True,
         'nocheckcertificate': True,
-        'extractor_args': {
-            'youtube': {
-                'player_client': ['android', 'ios', 'web', 'mweb']
-            }
-        }
+        # JS challenge'ni deno bilan yechish (yt-dlp-ejs); player_client ni yt-dlp o'zi tanlaydi
+        'js_runtimes': {'deno': {}},
+        'remote_components': ['ejs:github'],
     }
     if ffmpeg_dir:
         ydl_opts['ffmpeg_location'] = ffmpeg_dir
@@ -100,11 +98,9 @@ def download_youtube_video_stream(url: str, job_dir: Path) -> str:
         'quiet': True,
         'no_warnings': True,
         'nocheckcertificate': True,
-        'extractor_args': {
-            'youtube': {
-                'player_client': ['android', 'ios', 'web', 'mweb']
-            }
-        }
+        # JS challenge'ni deno bilan yechish (yt-dlp-ejs); player_client ni yt-dlp o'zi tanlaydi
+        'js_runtimes': {'deno': {}},
+        'remote_components': ['ejs:github'],
     }
     if ffmpeg_dir:
         ydl_opts['ffmpeg_location'] = ffmpeg_dir
