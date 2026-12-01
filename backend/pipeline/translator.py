@@ -21,33 +21,44 @@ FILLER_PATTERNS = [
     r'\b(you see|I mean|let\'s say)\b',
 ]
 
-# Technical dictionary corrections for Uzbek translation post-processing
-TERM_REPLACEMENTS = [
-    (r'\b(Epify aktyori|Epify|Apify aktyorlari|aktyor|aktyori|aktyorlar)\b', 'Apify aktori'),
-    (r'(barcha ma\'lumotlarni\s+)(?:o\'chirib tashladi|o\'chiradi|o\'chirish|qirib tashladi|qiradi|qirib)', r"\1yig'ib oladi"),
-    (r'(ma\'lumotlarni\s+)(?:o\'chirib tashladi|o\'chiradi|o\'chirish|qirib tashlash|qirish|qirib)', r"\1yig'ib olish"),
-    (r'\b(skraping|skreyping|skreper|qirg\'ichdan o\'tkazuvchi|qirg\'ich|qiruvchi)\b', "ma'lumot yig'uvchi"),
-    (r'\b(pechenyelar|pechenye|seans kukilarini|kukilarni)\b', 'sessiya kukilari'),
-    (r'\b(qo\'rg\'oshinlar|qo\'rg\'oshin)\b', 'lidlar'),
-    (r'\b(million tekshiruvchi|million tasdiqlovchi)\b', 'MillionVerifier'),
-]
+TERM_REPLACEMENTS: list = []  # domain-specific rewrites removed: they corrupted general videos
 
 SYSTEM_PROMPT = (
-    "You are an elite AI technical dubbing translator for YouTube tutorial videos into modern Uzbek (O'zbek tili).\n\n"
-    "STRICT TRANSLATION RULES:\n"
-    "1. STRIP ALL FILLERS: Remove any 'you know', 'uh', 'um', 'basically', 'like'.\n"
-    "2. TECHNICAL TERMINOLOGY ACCURACY:\n"
-    "   - 'scrape / scraping / data scraping' -> 'ma\\'lumotlarni yig\\'ib olish' (NEVER 'o\\'chirish' or 'qirish'!).\n"
-    "   - 'Apify Actor / Actor / Actors' -> 'Apify aktori' (automated scraping bot/script, NOT a movie actor!).\n"
-    "   - 'Cookies / Session cookies' -> 'sessiya kukilari'.\n"
-    "   - 'Leads / Lead generation' -> 'lidlar' or 'mijozlar kontaktlari'.\n"
-    "   - 'Workflow / Pipeline' -> 'ish jarayoni' or 'avtomatik zanjir'.\n"
-    "   - Proper nouns & tools ('Apify', 'LinkedIn', 'Sales Navigator', 'MillionVerifier', 'Python', 'API', 'JSON') must remain untranslated.\n"
-    "3. CONCISENESS & TIMING: Keep translated Uzbek sentences punchy, natural, and 15-20% shorter than the original English so speech comfortably fits the time window.\n"
-    "4. OUTPUT FORMAT: Return ONLY a valid JSON array of objects with exact keys 'id' (integer) and 'translated_text' (string).\n"
-    "Example format:\n"
-    "[{\"id\": 0, \"translated_text\": \"Bugun biz ma'lumotlarni yig'ib olishni o'rganamiz.\"}]"
+    "You are a professional dubbing translator. Translate English video speech into natural, fluent, "
+    "spoken modern Uzbek (Latin script, O'zbek tili) that will be read aloud by an Uzbek voice actor.\n\n"
+    "RULES:\n"
+    "1. MEANING FIRST: translate the full meaning of each sentence faithfully; never invent, skip or add facts. "
+    "Each item is a complete sentence or thought; use the neighbouring items as context for pronouns and topic.\n"
+    "2. 100% UZBEK: the output must contain NO English words. Translate everything. Use common Uzbek equivalents "
+    "(e.g. 'video', 'internet', 'telefon', 'kompyuter' are fine because Uzbeks say them).\n"
+    "3. NAMES & BRANDS: write person names, brands, products and foreign terms in Uzbek phonetic spelling exactly as an "
+    "Uzbek speaker pronounces them (e.g. Elon Musk -> Ilon Mask, YouTube -> Yutub, Google -> Gugl, iPhone -> Ayfon, "
+    "OpenAI -> Open ey ay). Spell acronyms as letters in Uzbek (AI -> ey ay, API -> ey pi ay).\n"
+    "4. NUMBERS: write all numbers, years, percentages and currencies in words in Uzbek "
+    "(2024 -> ikki ming yigirma to'rt; 15% -> o'n besh foiz; $5 -> besh dollar).\n"
+    "5. SPOKEN STYLE: natural conversational Uzbek like a native narrator, correct word order (verb at the end), "
+    "no word-for-word calques, remove fillers (um, uh, you know, like). Use the apostrophe ' in o', g', ma'lumot.\n"
+    "6. LENGTH BUDGET: every item has 'max_chars'. Your translation MUST be at most max_chars characters so it fits the "
+    "speaking time; compress wording (not meaning) when needed.\n"
+    "7. NO markup: no quotes, asterisks, brackets, emojis or explanations.\n"
+    "8. OUTPUT: ONLY a valid JSON array of objects with exact keys 'id' (integer, same as input) and "
+    "'translated_text' (string). One output object per input item.\n"
+    "Example: [{\"id\": 0, \"translated_text\": \"Bugun biz yangi narsalarni o'rganamiz.\"}]"
 )
+
+CHARS_PER_SEC = 14.0  # comfortable Uzbek speaking rate for Edge-TTS
+
+
+def _make_payload(segments):
+    payload = []
+    for idx, seg in enumerate(segments):
+        dur = max(1.0, float(seg.get("end", 0)) - float(seg.get("start", 0)))
+        payload.append({
+            "id": seg.get("id", idx),
+            "text": clean_filler_words(seg.get("text", "")),
+            "max_chars": int(max(25, dur * CHARS_PER_SEC)),
+        })
+    return payload
 
 
 def clean_filler_words(text: str) -> str:
@@ -144,8 +155,8 @@ def translate_full_batch_with_gemini(segments: List[Dict[str, Any]]) -> List[Dic
 
     client = genai.Client(api_key=GEMINI_API_KEY)
 
-    payload = [{"id": seg.get("id", idx), "text": clean_filler_words(seg.get("text", ""))} for idx, seg in enumerate(segments)]
-    user_prompt = f"Translate the following segment array to modern Uzbek according to the rules:\n{json.dumps(payload, ensure_ascii=False)}"
+    payload = _make_payload(segments)
+    user_prompt = f"Translate the following consecutive sentences of one video to Uzbek according to the rules:\n{json.dumps(payload, ensure_ascii=False)}"
 
     candidate_models = [
         GEMINI_MODEL,
@@ -193,7 +204,7 @@ def translate_full_batch_with_gemini(segments: List[Dict[str, Any]]) -> List[Dic
                 seg_id = seg.get("id", idx)
                 translated = trans_map.get(seg_id, "")
                 if not translated:
-                    translated = post_process_uzbek_text(seg.get("text", ""))
+                    translated = ""  # repaired later by the per-segment fallback
                 result.append({
                     **seg,
                     "translated_text": translated
@@ -227,7 +238,7 @@ def translate_full_batch_with_groq(segments: List[Dict[str, Any]]) -> List[Dict[
 
     import groq
     client = groq.Groq(api_key=GROQ_API_KEY, timeout=30.0)
-    payload = [{"id": seg.get("id", idx), "text": clean_filler_words(seg.get("text", ""))} for idx, seg in enumerate(segments)]
+    payload = _make_payload(segments)
 
     candidate_groq_models = [
         "qwen/qwen3.8-27b",
@@ -268,7 +279,7 @@ def translate_full_batch_with_groq(segments: List[Dict[str, Any]]) -> List[Dict[
                     seg_id = seg.get("id", idx)
                     translated = trans_map.get(seg_id, "")
                     if not translated:
-                        translated = post_process_uzbek_text(seg.get("text", ""))
+                        translated = ""  # repaired later by the per-segment fallback
                     result.append({
                         **seg,
                         "translated_text": translated
@@ -307,8 +318,8 @@ def translate_full_batch_with_openrouter(segments: List[Dict[str, Any]]) -> List
         timeout=15.0
     )
 
-    payload = [{"id": seg.get("id", idx), "text": clean_filler_words(seg.get("text", ""))} for idx, seg in enumerate(segments)]
-    user_prompt = f"Translate the following segment array to modern Uzbek according to the rules:\n{json.dumps(payload, ensure_ascii=False)}"
+    payload = _make_payload(segments)
+    user_prompt = f"Translate the following consecutive sentences of one video to Uzbek according to the rules:\n{json.dumps(payload, ensure_ascii=False)}"
 
     candidate_models = [
         "google/gemini-2.5-flash",
@@ -352,7 +363,7 @@ def translate_full_batch_with_openrouter(segments: List[Dict[str, Any]]) -> List
                     seg_id = seg.get("id", idx)
                     translated = trans_map.get(seg_id, "")
                     if not translated:
-                        translated = post_process_uzbek_text(seg.get("text", ""))
+                        translated = ""  # repaired later by the per-segment fallback
                     result.append({
                         **seg,
                         "translated_text": translated
@@ -399,7 +410,7 @@ def translate_with_deep_translator(segments: List[Dict[str, Any]], target_lang: 
     return results
 
 
-def translate_segments(segments: List[Dict[str, Any]], target_lang: str = "uz") -> List[Dict[str, Any]]:
+def _translate_chain(segments: List[Dict[str, Any]], target_lang: str = "uz") -> List[Dict[str, Any]]:
     """
     Ultra-Fast Single-Call Batch Subtitle Translation Engine:
     1. Gemini API (gemini-2.5-flash / flash models) -> Single-Call JSON Batch (<2s).
@@ -466,3 +477,37 @@ def translate_segments(segments: List[Dict[str, Any]], target_lang: str = "uz") 
     except Exception as e:
         logger.error(f"Deep-Translator error: {e}. Returning original with terms cleaned.")
         return AwaitableList([{**seg, "translated_text": post_process_uzbek_text(seg.get("text", ""))} for seg in segments])
+
+
+def _repair_translations(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Any item that is empty or still English is re-translated one-by-one with the free translator."""
+    from backend.pipeline.tts_text import looks_english
+    bad = [i for i, it in enumerate(items)
+           if (not (it.get("translated_text") or "").strip() and (it.get("text") or "").strip())
+           or looks_english(it.get("translated_text", ""))]
+    if not bad:
+        return items
+    logger.warning(f"Repairing {len(bad)} untranslated/English segments with fallback translator")
+    tr = GoogleTranslator(source="auto", target="uz")
+    for i in bad:
+        fixed = _translate_single_deep(items[i], tr)
+        txt = fixed.get("translated_text", "")
+        items[i] = {**items[i], "translated_text": "" if looks_english(txt) else txt}
+    return items
+
+
+def translate_segments(segments: List[Dict[str, Any]], target_lang: str = "uz") -> List[Dict[str, Any]]:
+    """Merge fragments into sentences -> translate (LLM chain) -> repair English leftovers -> TTS-ready text."""
+    if not segments:
+        return AwaitableList([])
+    if target_lang != "uz":
+        return _translate_chain(segments, target_lang)
+    from backend.pipeline.sentences import merge_into_sentences
+    from backend.pipeline.tts_text import prepare_tts_text
+    sentences = merge_into_sentences(segments) or segments
+    items = list(_translate_chain(sentences, "uz"))
+    items = _repair_translations(items)
+    for it in items:
+        it["translated_text"] = post_process_uzbek_text(it.get("translated_text", ""))
+        it["tts_text"] = prepare_tts_text(it["translated_text"])
+    return AwaitableList(items)

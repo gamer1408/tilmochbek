@@ -5,3 +5,6 @@ pencilplaybook
 **/__pycache__
 tests
 *.bat
+cloudflared.exe
+tunnel.log
+*.ps1

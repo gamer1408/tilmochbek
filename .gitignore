@@ -7,3 +7,6 @@ __pycache__/
 venv/
 .venv/
 *.bat
+cloudflared.exe
+tunnel.log
+*.ps1

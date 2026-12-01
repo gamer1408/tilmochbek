@@ -47,14 +47,22 @@ def assemble_full_uzbek_audio(
     # 24kHz mono/stereo base track
     full_track = AudioSegment.silent(duration=total_duration_ms, frame_rate=24000)
 
-    for idx, seg in enumerate(segments):
+    cursor_ms = 0
+    GAP_MS = 120
+    ordered = sorted(segments, key=lambda x: float(x.get("start", 0.0)))
+    for idx, seg in enumerate(ordered):
         speech_path = seg.get("speech_path")
         if not speech_path or not os.path.exists(speech_path):
             continue
         try:
             seg_audio = AudioSegment.from_file(speech_path)
-            start_ms = int(max(0, float(seg.get("start", 0.0))) * 1000)
+            wanted_ms = int(max(0, float(seg.get("start", 0.0))) * 1000)
+            # Never overlap the previous voice: wait until it has finished
+            start_ms = max(wanted_ms, cursor_ms)
             full_track = full_track.overlay(seg_audio, position=start_ms)
+            cursor_ms = start_ms + len(seg_audio) + GAP_MS
+            seg["dub_start"] = round(start_ms / 1000.0, 2)
+            seg["dub_lag"] = round((start_ms - wanted_ms) / 1000.0, 2)
         except Exception as seg_err:
             logger.warning(f"Failed to overlay segment {idx}: {seg_err}")
 
@@ -146,46 +154,37 @@ def process_dubbed_video(
     assemble_full_uzbek_audio(video_path, valid_speech_segments, full_uzbek_audio_path, speech_gain=speech_gain)
 
     # Step 2: 2-Input FFmpeg Stream Copy Muxing
+    # Original track: faint ambience in pauses, pushed almost to silence whenever the Uzbek voice speaks
     filter_complex = (
-        f"[0:a]volume={bg_volume}[bg];"
-        f"[1:a]volume={speech_gain}[voice];"
+        f"[1:a]volume={speech_gain * 0.5},asplit=2[voice][vsc];"
+        f"[0:a]volume=0.15[bg0];"
+        f"[bg0][vsc]sidechaincompress=threshold=0.01:ratio=20:attack=5:release=400:makeup=1[bg];"
+        f"[bg][voice]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[aout]"
+    )
+    simple_filter = (
+        f"[0:a]volume={min(bg_volume, 0.04)}[bg];[1:a]volume={speech_gain}[voice];"
         f"[bg][voice]amix=inputs=2:duration=first:dropout_transition=2[aout]"
     )
 
-    ffmpeg_cmd = [
-        FFMPEG_PATH,
-        "-y",
-        "-i", video_path,
-        "-i", full_uzbek_audio_path,
-        "-filter_complex", filter_complex,
-        "-map", "0:v?",
-        "-map", "[aout]",
-        "-c:v", "copy",
-        "-c:a", "aac",
-        "-b:a", "192k",
-        output_path
+    def _cmd(flt, vcodec):
+        c = [FFMPEG_PATH, "-y", "-i", video_path, "-i", full_uzbek_audio_path, "-filter_complex", flt,
+             "-map", "0:v?", "-map", "[aout]", "-c:v"] + vcodec + ["-c:a", "aac", "-b:a", "192k", output_path]
+        return c
+
+    attempts = [
+        (filter_complex, ["copy"]),
+        (simple_filter, ["copy"]),
+        (simple_filter, ["libx264", "-preset", "ultrafast"]),
     ]
-
-    logger.info("Executing instant 2-input zero-reencode muxing...")
-    res = subprocess.run(ffmpeg_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-
-    if res.returncode != 0:
-        logger.warning(f"Stream copy failed ({res.stderr}). Re-encoding with ultrafast preset...")
-        ffmpeg_cmd_reencode = [
-            FFMPEG_PATH,
-            "-y",
-            "-i", video_path,
-            "-i", full_uzbek_audio_path,
-            "-filter_complex", filter_complex,
-            "-map", "0:v?",
-            "-map", "[aout]",
-            "-c:v", "libx264",
-            "-preset", "ultrafast",
-            "-c:a", "aac",
-            "-b:a", "192k",
-            output_path
-        ]
-        subprocess.run(ffmpeg_cmd_reencode, check=True)
+    last_err = ""
+    for flt, vcodec in attempts:
+        res = subprocess.run(_cmd(flt, vcodec), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        if res.returncode == 0:
+            break
+        last_err = res.stderr[-400:]
+        logger.warning(f"Mux attempt failed ({vcodec[0]}): {last_err}")
+    else:
+        raise RuntimeError(f"ffmpeg mux failed: {last_err}")
 
     logger.info(f"Dubbed video successfully generated in record time: {output_path} ({os.path.getsize(output_path)} bytes)")
 

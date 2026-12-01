@@ -17,6 +17,8 @@ VOICES = {
 
 # High-throughput semaphore for Edge-TTS synthesis (6 concurrent streams)
 TTS_SEMAPHORE = asyncio.Semaphore(6)
+MAX_SPEEDUP = 1.3
+SLOT_GAP = 0.15  # breathing room kept before the next sentence
 
 def speed_adjust_audio(input_audio: str, target_max_duration: float) -> float:
     """
@@ -30,8 +32,8 @@ def speed_adjust_audio(input_audio: str, target_max_duration: float) -> float:
     # If speech exceeds allocated segment time by > 5%
     if current_duration > (target_max_duration * 1.05):
         speedup_factor = current_duration / target_max_duration
-        # Cap speedup to 1.6x so speech remains natural and intelligible
-        speedup_factor = min(1.6, max(1.05, speedup_factor))
+        # Cap speedup so speech stays natural; the scheduler absorbs the rest
+        speedup_factor = min(MAX_SPEEDUP, max(1.05, speedup_factor))
         
         temp_output = input_audio + ".sped.mp3"
         filter_str = f"atempo={speedup_factor:.2f}"
@@ -64,7 +66,7 @@ def speed_adjust_audio(input_audio: str, target_max_duration: float) -> float:
 
 async def synthesize_segment_worker(idx: int, seg: Dict[str, Any], voice: str, job_dir: Path) -> Dict[str, Any]:
     """Concurrent worker for synthesizing a single segment with retry and speed sync."""
-    text_to_speak = seg.get("translated_text", "").strip()
+    text_to_speak = (seg.get("tts_text") or seg.get("translated_text") or "").strip()
     if not text_to_speak:
         return {
             **seg,
@@ -73,7 +75,7 @@ async def synthesize_segment_worker(idx: int, seg: Dict[str, Any], voice: str, j
         }
 
     out_file = str(job_dir / f"speech_{idx}.mp3")
-    target_duration = max(0.8, float(seg.get("end", 0.0)) - float(seg.get("start", 0.0)))
+    target_duration = max(0.8, float(seg.get("slot", float(seg.get("end", 0.0)) - float(seg.get("start", 0.0)))))
 
     async with TTS_SEMAPHORE:
         for attempt in range(3):
@@ -111,6 +113,13 @@ async def synthesize_uzbek_speech(
     """
     voice = VOICES.get(voice_gender.lower(), VOICES["male"])
     logger.info(f"Synthesizing Uzbek speech concurrently (Semaphore=6) using '{voice}' for {len(segments)} segments...")
+
+    # Each sentence may use the time up to the start of the next one (not only its own window)
+    segments = [dict(seg) for seg in segments]
+    for i, seg in enumerate(segments):
+        own = float(seg.get("end", 0.0)) - float(seg.get("start", 0.0))
+        nxt = float(segments[i + 1]["start"]) if i + 1 < len(segments) else float(seg.get("end", 0.0)) + 3.0
+        seg["slot"] = round(max(own, nxt - float(seg.get("start", 0.0)) - SLOT_GAP), 2)
 
     tasks = [
         synthesize_segment_worker(idx, seg, voice, job_dir)
