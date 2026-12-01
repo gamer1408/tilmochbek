@@ -5,6 +5,8 @@ from pathlib import Path
 from typing import Dict, Any, Optional
 import yt_dlp
 from backend.config import FFMPEG_PATH, YTDLP_COOKIES_FILE
+import os as _os
+YTDLP_PROXY = _os.getenv('YTDLP_PROXY', '').strip()
 
 logger = logging.getLogger(__name__)
 
@@ -39,6 +41,8 @@ def download_youtube_audio(url: str, job_dir: Path) -> Dict[str, Any]:
         ydl_opts['ffmpeg_location'] = ffmpeg_dir
     if YTDLP_COOKIES_FILE and os.path.exists(YTDLP_COOKIES_FILE):
         ydl_opts['cookiefile'] = YTDLP_COOKIES_FILE
+    if YTDLP_PROXY:
+        ydl_opts['proxy'] = YTDLP_PROXY
 
     logger.info(f"Rapidly extracting audio stream from: {url}")
     with yt_dlp.YoutubeDL(ydl_opts) as ydl:
@@ -106,6 +110,8 @@ def download_youtube_video_stream(url: str, job_dir: Path) -> str:
         ydl_opts['ffmpeg_location'] = ffmpeg_dir
     if YTDLP_COOKIES_FILE and os.path.exists(YTDLP_COOKIES_FILE):
         ydl_opts['cookiefile'] = YTDLP_COOKIES_FILE
+    if YTDLP_PROXY:
+        ydl_opts['proxy'] = YTDLP_PROXY
 
     logger.info(f"Downloading video stream in background: {url}")
     with yt_dlp.YoutubeDL(ydl_opts) as ydl:

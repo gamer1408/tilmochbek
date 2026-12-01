@@ -69,6 +69,17 @@ CLICK_MERCHANT_ID = os.getenv("CLICK_MERCHANT_ID", "").strip()
 CLICK_SECRET_KEY = os.getenv("CLICK_SECRET_KEY", "").strip()
 CLICK_MERCHANT_USER_ID = os.getenv("CLICK_MERCHANT_USER_ID", "").strip()
 YTDLP_COOKIES_FILE = os.getenv("YTDLP_COOKIES_FILE", "").strip()
+# Railway'da fayl yuklash qulay emas: cookies matnini base64 qilib YTDLP_COOKIES_B64 ga qo'yish mumkin
+_b64 = os.getenv("YTDLP_COOKIES_B64", "").strip()
+if _b64 and not YTDLP_COOKIES_FILE:
+    try:
+        import base64 as _b64mod, pathlib as _pl
+        _cf = _pl.Path(os.getenv("STORAGE_DIR", "/app/storage")) / "cookies.txt"
+        _cf.parent.mkdir(parents=True, exist_ok=True)
+        _cf.write_bytes(_b64mod.b64decode(_b64))
+        YTDLP_COOKIES_FILE = str(_cf)
+    except Exception as _e:
+        print(f"[Config] YTDLP_COOKIES_B64 o'qilmadi: {_e}")
 
 # Database
 DB_FILE = STORAGE_DIR / "tilmochbek.db"
