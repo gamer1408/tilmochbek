@@ -64,6 +64,25 @@ def speed_adjust_audio(input_audio: str, target_max_duration: float) -> float:
 
     return current_duration
 
+def _azure_tts_sync(text: str, voice: str, out_file: str) -> bool:
+    """Edge-TTS 403 bersa zaxira: Azure Speech (bepul reja, o'sha uz-UZ ovozlari). AZURE_SPEECH_KEY/REGION kerak."""
+    key, region = os.getenv("AZURE_SPEECH_KEY", "").strip(), os.getenv("AZURE_SPEECH_REGION", "").strip()
+    if not key or not region:
+        return False
+    import requests
+    from xml.sax.saxutils import escape
+    ssml = f"<speak version='1.0' xml:lang='uz-UZ'><voice name='{voice}'>{escape(text)}</voice></speak>"
+    r = requests.post(f"https://{region}.tts.speech.microsoft.com/cognitiveservices/v1", data=ssml.encode("utf-8"), timeout=60,
+                      headers={"Ocp-Apim-Subscription-Key": key, "Content-Type": "application/ssml+xml",
+                               "X-Microsoft-OutputFormat": "audio-24khz-48kbitrate-mono-mp3", "User-Agent": "tilmochbek"})
+    if r.status_code == 200 and r.content:
+        with open(out_file, "wb") as f:
+            f.write(r.content)
+        return True
+    logger.warning(f"Azure TTS HTTP {r.status_code}")
+    return False
+
+
 async def synthesize_segment_worker(idx: int, seg: Dict[str, Any], voice: str, job_dir: Path) -> Dict[str, Any]:
     """Concurrent worker for synthesizing a single segment with retry and speed sync."""
     text_to_speak = (seg.get("tts_text") or seg.get("translated_text") or "").strip()
@@ -95,6 +114,12 @@ async def synthesize_segment_worker(idx: int, seg: Dict[str, Any], voice: str, j
                 logger.warning(f"Edge-TTS attempt {attempt + 1} for segment {idx} failed: {e}. Retrying in {backoff}s...")
                 await asyncio.sleep(backoff)
 
+    try:
+        if await asyncio.to_thread(_azure_tts_sync, text_to_speak, voice, out_file) and os.path.getsize(out_file) > 0:
+            final_duration = await asyncio.to_thread(speed_adjust_audio, out_file, target_duration)
+            return {**seg, "speech_path": out_file, "speech_duration": round(final_duration, 2)}
+    except Exception as e:
+        logger.warning(f"Azure TTS fallback failed for segment {idx}: {e}")
     logger.error(f"Edge-TTS failed for segment {idx} after 3 attempts.")
     return {
         **seg,

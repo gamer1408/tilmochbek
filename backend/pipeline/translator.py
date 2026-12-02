@@ -229,6 +229,29 @@ def translate_full_batch_with_gemini(segments: List[Dict[str, Any]]) -> List[Dic
     raise ConnectionError(f"Gemini translation failed: {last_error}")
 
 
+def translate_full_batch_with_gemma(segments: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Gemma 3 27B (Gemini API orqali): bepul limiti katta (~14 400 so'rov/kun). JSON-rejim va system prompt yo'q, shuning uchun hammasi bitta xabarda."""
+    if not GEMINI_API_KEY:
+        raise ValueError("GEMINI_API_KEY is not set.")
+    from google import genai
+    from google.genai import types
+    client = genai.Client(api_key=GEMINI_API_KEY)
+    payload = _make_payload(segments)
+    prompt = (SYSTEM_PROMPT + "\n\nTranslate the following consecutive sentences of one video to Uzbek. "
+              "Return ONLY the JSON array.\n" + json.dumps(payload, ensure_ascii=False))
+    response = client.models.generate_content(model=os.getenv("GEMMA_MODEL", "gemma-3-27b-it"), contents=prompt,
+                                              config=types.GenerateContentConfig(temperature=0.1))
+    parsed = _parse_translation_items(response.text or "")
+    if not parsed:
+        raise ValueError(f"Gemma javobi o'qilmadi: {(response.text or '')[:120]}")
+    trans_map = {it["id"]: post_process_uzbek_text(it.get("translated_text", "")) for it in parsed if isinstance(it, dict) and "id" in it}
+    result = [{**seg, "translated_text": trans_map.get(seg.get("id", idx), "")} for idx, seg in enumerate(segments)]
+    if sum(1 for r in result if r["translated_text"]) < len(result) * 0.8:
+        raise ValueError("Gemma ko'p gapni qoldirdi")
+    logger.info(f"Gemma translation succeeded ({len(result)} segments).")
+    return result
+
+
 def translate_full_batch_with_groq(segments: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """
     Single-Call Batch Translation using Groq LLM (High-speed Qwen 3.8 / GPT-OSS / Llama).
@@ -390,14 +413,14 @@ def _translate_single_deep(seg: Dict[str, Any], translator: GoogleTranslator) ->
     if not clean_src:
         return {**seg, "translated_text": ""}
     
-    for _ in range(2):
+    for k in range(3):
         try:
             t = translator.translate(clean_src)
             if t:
                 return {**seg, "translated_text": post_process_uzbek_text(t)}
         except Exception:
-            time.sleep(0.3)
-    return {**seg, "translated_text": post_process_uzbek_text(clean_src)}
+            time.sleep(0.6 * (k + 1))
+    return {**seg, "translated_text": ""}  # inglizcha matnni o'zbekcha ovozda o'qimaymiz
 
 
 def translate_with_deep_translator(segments: List[Dict[str, Any]], target_lang: str = "uz") -> List[Dict[str, Any]]:
@@ -405,9 +428,12 @@ def translate_with_deep_translator(segments: List[Dict[str, Any]], target_lang: 
     translator = GoogleTranslator(source="auto", target=target_lang)
     logger.info(f"Translating {len(segments)} segments concurrently via Deep-Translator fallback...")
 
-    with ThreadPoolExecutor(max_workers=8) as executor:
+    with ThreadPoolExecutor(max_workers=3) as executor:
         results = list(executor.map(lambda s: _translate_single_deep(s, translator), segments))
     return results
+
+
+_COOLDOWN: Dict[str, float] = {}
 
 
 def _translate_chain(segments: List[Dict[str, Any]], target_lang: str = "uz") -> List[Dict[str, Any]]:
@@ -426,50 +452,46 @@ def _translate_chain(segments: List[Dict[str, Any]], target_lang: str = "uz") ->
         seg["cleaned_text"] = clean_filler_words(seg.get("text", ""))
 
     if target_lang == "uz":
-        # Tier 1: Gemini API (Single Batch with gemini-2.5-flash / flash models)
-        if GEMINI_API_KEY:
-            try:
-                if len(segments) <= 100:
-                    return AwaitableList(translate_full_batch_with_gemini(segments))
-                else:
-                    batch_size = 60
-                    all_translated = []
-                    for i in range(0, len(segments), batch_size):
-                        batch = segments[i:i + batch_size]
-                        all_translated.extend(translate_full_batch_with_gemini(batch))
-                    return AwaitableList(all_translated)
-            except Exception as e:
-                logger.warning(f"Gemini API translation fallback triggered: {e}")
-
-        # Tier 2: Groq LLM (Ultra-Fast Single Batch)
-        if GROQ_API_KEY:
-            try:
-                if len(segments) <= 100:
-                    return AwaitableList(translate_full_batch_with_groq(segments))
-                else:
-                    batch_size = 60
-                    all_translated = []
-                    for i in range(0, len(segments), batch_size):
-                        batch = segments[i:i + batch_size]
-                        all_translated.extend(translate_full_batch_with_groq(batch))
-                    return AwaitableList(all_translated)
-            except Exception as e:
-                logger.warning(f"Groq LLM translation fallback triggered: {e}")
-
-        # Tier 3: OpenRouter API (Single Batch)
-        if OPENROUTER_API_KEY:
-            try:
-                if len(segments) <= 100:
-                    return AwaitableList(translate_full_batch_with_openrouter(segments))
-                else:
-                    batch_size = 60
-                    all_translated = []
-                    for i in range(0, len(segments), batch_size):
-                        batch = segments[i:i + batch_size]
-                        all_translated.extend(translate_full_batch_with_openrouter(batch))
-                    return AwaitableList(all_translated)
-            except Exception as e:
-                logger.warning(f"OpenRouter translation fallback triggered: {e}")
+        # Har 60 ta gap alohida paket: har paket uchun Gemini -> Groq -> OpenRouter -> (faqat shu paket) bepul tarjimon.
+        # Bitta paket yiqilsa, qolgan paketlarning tayyor tarjimasi yo'qolmaydi.
+        batch_size = int(os.getenv("TRANSLATE_BATCH", "25"))
+        all_translated = []
+        for bi, i in enumerate(range(0, len(segments), batch_size)):
+            batch = segments[i:i + batch_size]
+            if bi:
+                time.sleep(0.3)  # limitga tushsa _COOLDOWN o'zi keyingi xizmatga o'tadi
+            done = None
+            avail = {"gemini": (GEMINI_API_KEY, translate_full_batch_with_gemini),
+                     "gemma": (GEMINI_API_KEY, translate_full_batch_with_gemma),
+                     "groq": (GROQ_API_KEY, translate_full_batch_with_groq),
+                     "openrouter": (OPENROUTER_API_KEY, translate_full_batch_with_openrouter)}
+            order = [x.strip() for x in os.getenv("TRANSLATE_ORDER", "gemini,gemma,groq,openrouter").split(",")]
+            tiers = [(n, avail[n][1]) for n in order if n in avail and avail[n][0]]
+            for round_no in range(2):  # 2-aylanishda limit tiklanishini kutamiz
+                for name, fn in tiers:
+                    if _COOLDOWN.get(name, 0) > time.time():
+                        continue  # limitga tushgan xizmatga bo'sh urinib vaqt yo'qotmaymiz
+                    try:
+                        done = fn(batch)
+                        break
+                    except Exception as e:
+                        msg = str(e)
+                        if any(k in msg for k in ("429", "RESOURCE_EXHAUSTED", "rate_limit", "quota", "Too Many")):
+                            _COOLDOWN[name] = time.time() + (3600 if name == "gemini" and "day" in msg.lower() else 65)
+                        logger.warning(f"{name} batch {bi + 1} failed: {msg[:200]}")
+                if done:
+                    break
+                if round_no == 0 and tiers:
+                    time.sleep(8)
+            if not done:
+                logger.warning(f"Batch {bi + 1}: LLM tarjimasi bo'lmadi, faqat shu paket bepul tarjimonda ({len(batch)} gap)")
+                try:
+                    done = translate_with_deep_translator(batch, target_lang)
+                except Exception as e:
+                    logger.error(f"Deep-Translator error: {e}")
+                    done = [{**seg, "translated_text": ""} for seg in batch]
+            all_translated.extend(done)
+        return AwaitableList(all_translated)
 
     # Tier 4: Deep-Translator Concurrent Fallback
     try:

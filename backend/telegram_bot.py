@@ -36,6 +36,27 @@ YOUTUBE_URL_REGEX = re.compile(
     re.IGNORECASE,
 )
 TG_UPLOAD_LIMIT = 49 * 1024 * 1024          # Bot API: files up to 50 MB can be sent
+
+
+def _shrink_for_telegram(src: Path, duration: float) -> Optional[Path]:
+    """50 MB dan katta videoni Telegram limitiga (~46 MB) siqadi. Imkonsiz bo'lsa None."""
+    import subprocess
+    from backend.config import FFMPEG_PATH
+    if duration <= 0 or duration > 40 * 60:
+        return None
+    total_kbps = int(46 * 1024 * 8 / duration)
+    video_kbps = total_kbps - 96
+    if video_kbps < 250:
+        return None
+    dst = src.with_name(src.stem + "_tg.mp4")
+    cmd = [FFMPEG_PATH, "-y", "-i", str(src), "-vf", "scale='min(1280,iw)':-2", "-c:v", "libx264", "-preset", "veryfast",
+           "-b:v", f"{video_kbps}k", "-maxrate", f"{int(video_kbps * 1.4)}k", "-bufsize", f"{video_kbps * 2}k",
+           "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart", str(dst)]
+    try:
+        subprocess.run(cmd, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=900)
+        return dst if dst.exists() and dst.stat().st_size <= TG_UPLOAD_LIMIT else None
+    except Exception:
+        return None
 TG_DOWNLOAD_LIMIT = 20 * 1024 * 1024        # Bot API: files up to 20 MB can be downloaded
 PENDING_TTL = 600
 
@@ -352,6 +373,11 @@ async def process_job(chat_id: int, status_msg: types.Message, source: str, is_y
         out_path = Path(result["out_file"])
         title = result["title"]
         caption = f"✅ <b>{esc(title[:200])}</b>\n⏱ {result['duration'] / 60:.1f} daqiqa · 🎙 Tilmochbek"
+        if out_path.stat().st_size > TG_UPLOAD_LIMIT:
+            await safe_edit(status_msg, "🗜 Video Telegram uchun siqilmoqda...")
+            small = await asyncio.to_thread(_shrink_for_telegram, out_path, float(result.get("duration") or 0))
+            if small:
+                out_path = small
         if out_path.stat().st_size <= TG_UPLOAD_LIMIT:
             await safe_edit(status_msg, "🚀 Dublyaj tayyor! Video yuborilmoqda...")
             await status_msg.bot.send_video(chat_id=chat_id, video=FSInputFile(str(out_path), filename="tilmochbek.mp4"),

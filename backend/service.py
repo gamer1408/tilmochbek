@@ -41,11 +41,13 @@ def friendly_error(exc: Exception) -> str:
     if any(k in text for k in ("private video", "video unavailable", "this video is not available", "removed")):
         return "Video mavjud emas yoki yopiq (private). Boshqa havola yuboring."
     if "sign in to confirm" in text or "confirm you" in text or "bot" in text and "youtube" in text:
-        return "YouTube hozircha bu videoni yuklashga ruxsat bermadi. Birozdan keyin qayta urinib ko'ring."
+        return "YouTube hozircha bu videoni yuklashga ruxsat bermadi. Birozdan keyin qayta urinib ko'ring yoki videoni faylda veb-saytdan yuklang."
     if "unsupported url" in text or "is not a valid url" in text:
         return "Havola noto'g'ri. To'liq YouTube havolasini yuboring."
     if "live" in text and "stream" in text:
         return "Jonli efirni dublyaj qilib bo'lmaydi. Efir tugagach urinib ko'ring."
+    if "translation_unavailable" in text:
+        return "Tarjima xizmati hozir band. Bir necha daqiqadan keyin qayta urinib ko'ring (limit hisobingizdan olinmaydi)."
     if "no speech" in text or "bo'sh" in text or "empty" in text:
         return "Videoda nutq topilmadi."
     return "Dublyaj jarayonida kutilmagan xatolik yuz berdi. Iltimos, birozdan keyin qayta urinib ko'ring."
@@ -121,6 +123,12 @@ async def _run(job_id, source, is_youtube, voice_gender, user, progress) -> Dict
 
         await progress("AI Tarjima", 55, "O'zbek tiliga tabiiy tarjima qilinmoqda...")
         translated = await asyncio.to_thread(translate_segments, segments, "uz")
+
+        spoken = sum(1 for t in translated if (t.get("tts_text") or "").strip())
+        wanted = sum(1 for t in translated if (t.get("text") or "").strip())
+        if wanted and spoken / wanted < 0.8:
+            logger.error(f"Translation gate: only {spoken}/{wanted} sentences translated")
+            raise RuntimeError("translation_unavailable")
 
         await progress("Ovoz Sintezi", 75, "O'zbekcha neyron ovoz sintezlanmoqda...")
         synthesized = await synthesize_uzbek_speech(translated, job_dir, voice_gender)
