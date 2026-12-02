@@ -119,6 +119,8 @@ FFMPEG_PATH = get_ffmpeg_executable()
 print(f"[Config] Tilmochbek Initialized. FFMPEG_PATH: {FFMPEG_PATH}")
 print(f"[Config] Storage: Temp={TEMP_DIR}, Output={OUTPUT_DIR}, DB={DB_FILE}")
 print(f"[Config] Gemini: {'Yes' if GEMINI_API_KEY else 'No'} ({GEMINI_MODEL}), Groq: {'Yes' if GROQ_API_KEY else 'No'}, OpenRouter: {'Yes' if OPENROUTER_API_KEY else 'No'}")
+import os as _os2
+print(f"[Config] YouTube cookies: {'loaded ' + str(_os2.path.getsize(YTDLP_COOKIES_FILE)) + ' bytes' if YTDLP_COOKIES_FILE and _os2.path.exists(YTDLP_COOKIES_FILE) else 'NOT loaded'} | Proxy: {'set' if _os2.getenv('YTDLP_PROXY') else 'no'}")
 print(f"[Config] Public URL: {PUBLIC_BASE_URL} | Admin key: {'set' if ADMIN_KEY else 'NOT set'} | Demo login: {DEMO_LOGIN_ENABLED}")
 print(f"[Config] Google Client ID: {'Configured' if GOOGLE_CLIENT_ID else 'Not configured'}")
 print(f"[Config] Telegram Bot Token: {'Configured' if TELEGRAM_BOT_TOKEN else 'Disabled (Token not set)'}")
