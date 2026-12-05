@@ -12,6 +12,7 @@ Omborni (Railway Bucket / R2) faqat Railway'ga ulaysiz: kompyuterda ombor kaliti
 """
 import os
 import sys
+import json
 import time
 import shutil
 import asyncio
@@ -134,7 +135,31 @@ def dub_video(url: str, segments: list, work: Path, gender: str) -> str:
     process_dubbed_video(video, synthesized, str(out), 0.08, 2.2, work)
     if not out.exists() or out.stat().st_size < 10_000:
         raise RuntimeError("Dublyaj fayli yasalmadi.")
-    return str(out)
+    clean = [{"start": float(t.get("start", 0)), "end": float(t.get("end", 0)), "text": (t.get("text") or "").strip(),
+              "translated_text": (t.get("translated_text") or "").strip()} for t in synthesized]
+    return str(out), clean
+
+
+def local_dub(url: str, vid: str, segments, pack_dir, gender: str = "male"):
+    """Dublyaj qilingan video va gaplar paket papkasida SAQLANADI (dublyaj.mp4 + dublyaj_segments.json):
+    yuklash xato bersa qayta dublyaj qilinmaydi, reels shu fayldan kesiladi. -> (mp4_yo'li, gaplar)"""
+    pack_dir = Path(pack_dir)
+    mp4, js = pack_dir / "dublyaj.mp4", pack_dir / "dublyaj_segments.json"
+    if mp4.exists() and mp4.stat().st_size > 10_000 and js.exists():
+        log("  Dublyaj papkada tayyor turibdi: qayta qilinmaydi.")
+        return str(mp4), json.loads(js.read_text(encoding="utf-8"))
+    work = pack_dir / "_dub"
+    try:
+        if not segments:
+            from kontent_paketi import transcribe_url
+            log("  Nutq matnga aylantirilmoqda (Whisper)...")
+            segments = transcribe_url(url, work / "audio")
+        out, clean = dub_video(url, segments, work / "dub", gender)
+        shutil.move(out, str(mp4))
+        js.write_text(json.dumps(clean, ensure_ascii=False), encoding="utf-8")
+        return str(mp4), clean
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
 
 
 # ----------------------------------------------------------------------------- ombor
@@ -198,7 +223,8 @@ def upload(path: str, upload_url: str, rid: str = ""):
 
 
 # ----------------------------------------------------------------------------- asosiy
-def ensure(url: str, vid: str, meta: dict, segments=None, work: Path = None, gender: str = "", force: bool = False) -> str:
+def ensure(url: str, vid: str, meta: dict, segments=None, work: Path = None, gender: str = "", force: bool = False,
+           pack_dir=None) -> str:
     """Tavsiya ID sini qaytaradi (yo'q bo'lsa: dublyaj + yuklash + ro'yxatga olish). Xato bo'lsa '' va sababini yozadi."""
     if not configured():
         log("  DIQQAT: .env da ADMIN_KEY yo'q yoki TAVSIYA_SERVER noto'g'ri: dublyaj qilib bo'lmaydi.")
@@ -224,11 +250,14 @@ def ensure(url: str, vid: str, meta: dict, segments=None, work: Path = None, gen
             return ""
         r.raise_for_status()
         pre = r.json()
-        if not segments:
-            from kontent_paketi import transcribe_url
-            log("  Nutq matnga aylantirilmoqda (Whisper)...")
-            segments = transcribe_url(url, work / "audio")
-        out = dub_video(url, segments, work / "dub", gender)
+        if pack_dir:
+            out, _ = local_dub(url, vid, segments, pack_dir, gender)
+        else:
+            if not segments:
+                from kontent_paketi import transcribe_url
+                log("  Nutq matnga aylantirilmoqda (Whisper)...")
+                segments = transcribe_url(url, work / "audio")
+            out, _ = dub_video(url, segments, work / "dub", gender)
         log(f"  Omborga yuklanmoqda ({os.path.getsize(out) / 1e6:.0f} MB)...")
         upload(out, pre["upload_url"], pre["id"])
         duration = float(meta.get("duration") or (segments[-1].get("end") if segments else 0) or 0)

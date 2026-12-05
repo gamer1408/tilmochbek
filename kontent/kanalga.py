@@ -104,7 +104,7 @@ def resolve_rid(pack: Path, meta: dict, data: dict, sinov: bool) -> str:
         rid = ex["id"] if ex else ""
     if not rid and not sinov:
         print("  Bu video hali o'zbekchaga dublyaj qilinmagan. Hozir dublyaj qilaman (bir necha daqiqa)...")
-        rid = dublyaj.ensure(meta.get("url") or f"https://youtu.be/{meta['video_id']}", meta["video_id"], meta)
+        rid = dublyaj.ensure(meta.get("url") or f"https://youtu.be/{meta['video_id']}", meta["video_id"], meta, pack_dir=pack)
     if rid and rid != meta.get("tavsiya_id"):
         meta["tavsiya_id"] = rid
         (pack / "meta.json").write_text(json.dumps({"meta": meta, "kontent": data}, ensure_ascii=False, indent=2), encoding="utf-8")

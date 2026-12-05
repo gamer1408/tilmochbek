@@ -625,7 +625,7 @@ def build_pack(url: str, transcript_file: str = "", note: str = "", dub: bool = 
         log("  Videoni o'zbekchaga dublyaj qilib, omborga saqlayman (bir necha daqiqa)...")
         try:
             import dublyaj
-            meta["tavsiya_id"] = dublyaj.ensure(clean_url, vid, meta, segments)
+            meta["tavsiya_id"] = dublyaj.ensure(clean_url, vid, meta, segments, pack_dir=out)
         except Exception as e:
             log(f"  (dublyaj bajarilmadi: {str(e)[:150]})")
         if not meta["tavsiya_id"]:
