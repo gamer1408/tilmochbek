@@ -1,5 +1,6 @@
 import os
 import re
+from pathlib import Path
 import uuid
 import time
 import json
@@ -12,7 +13,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException, Request, Depends, Header
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import FileResponse, StreamingResponse, JSONResponse, PlainTextResponse
+from fastapi.responses import FileResponse, StreamingResponse, JSONResponse, PlainTextResponse, HTMLResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, desc, func
@@ -35,6 +36,7 @@ from backend.service import execute_dubbing, friendly_error
 from backend.runtime import rate_limit, cleanup_loop
 from backend.billing import router as billing_router, click_enabled
 from backend.relay import router as relay_router
+from backend.tg_login import router as tg_login_router
 from backend.telegram_bot import start_telegram_bot, stop_telegram_bot
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
@@ -71,6 +73,7 @@ app.add_middleware(
 
 app.include_router(billing_router)
 app.include_router(relay_router)
+app.include_router(tg_login_router)
 
 # In-memory progress tracker (finished jobs are pruned after one hour)
 jobs: Dict[str, Dict[str, Any]] = {}
@@ -151,7 +154,8 @@ async def health():
 @app.get("/api/config")
 async def get_public_config():
     return {
-        "google_client_id": GOOGLE_CLIENT_ID,
+        "google_client_id": "",  # Google orqali kirish o'chirilgan: faqat Telegram
+        "login": "telegram",
         "telegram_bot": TELEGRAM_BOT_USERNAME,
         "platform_name": "Tilmochbek",
         "unlimited": False,
@@ -171,7 +175,7 @@ async def get_plans():
 
 @app.get("/robots.txt", response_class=PlainTextResponse)
 async def robots():
-    return f"User-agent: *\nAllow: /\nDisallow: /api/\nDisallow: /outputs/\nSitemap: {PUBLIC_BASE_URL}/sitemap.xml\n"
+    return f"User-agent: *\nAllow: /\nDisallow: /api/\nDisallow: /outputs/\nDisallow: /d/\nSitemap: {PUBLIC_BASE_URL}/sitemap.xml\n"
 
 
 @app.get("/sitemap.xml")
@@ -394,6 +398,26 @@ async def admin_stats(db: AsyncSession = Depends(get_db)):
     failed = (await db.execute(select(func.count(DubJob.id)).where(DubJob.status == "failed"))).scalar() or 0
     paid = (await db.execute(select(func.count(User.id)).where(User.plan != "free"))).scalar() or 0
     return {"users": users, "paid_users": paid, "jobs_completed": done, "jobs_failed": failed}
+
+
+
+@app.get("/d/{job_id}")
+async def download_dub(job_id: str, db: AsyncSession = Depends(get_db)):
+    """24 soatlik yuklab olish havolasi: video nomi bilan fayl sifatida beradi. Muddati o'tgan bo'lsa tushunarli sahifa."""
+    if not re.fullmatch(r"[\w\-]{8,64}", job_id):
+        raise HTTPException(status_code=404, detail="Topilmadi")
+    job = (await db.execute(select(DubJob).where(DubJob.id == job_id, DubJob.status == "completed"))).scalar_one_or_none()
+    path = Path(job.output_path) if job and job.output_path else None
+    if not job or not path or not path.exists():
+        page = ("<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
+                "<title>Havola muddati tugagan</title><body style=\"font-family:system-ui;background:#EEEAE0;color:#121212;"
+                "display:grid;place-items:center;min-height:100vh;margin:0\"><div style='max-width:420px;padding:24px'>"
+                "<h2>⌛ Havola muddati tugagan</h2><p>Tayyor videolar 24 soat saqlanadi. Videoni qayta olish uchun "
+                f"<a href='https://t.me/{TELEGRAM_BOT_USERNAME}' style='color:#EF4B38'>@{TELEGRAM_BOT_USERNAME}</a> ga havolani yuboring.</p></div>")
+        return HTMLResponse(page, status_code=410)
+    safe = re.sub(r"[^\w .,'()\-]", "", job.video_title or "video", flags=re.UNICODE).strip()[:80] or "video"
+    return FileResponse(path, media_type="video/mp4", filename=f"{safe} (Tilmochbek).mp4",
+                        headers={"Cache-Control": "private, max-age=600"})
 
 
 # --- STATIC ---

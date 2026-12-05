@@ -188,9 +188,17 @@ FAQAT JSON qaytar (boshqa matn, izoh, ``` belgilarsiz). Sxema:
    "izoh": "Instagram izohi (<=350 belgi), oxirida CTA",
    "heshteglar": ["#...", "#..."]                                                                      // 6 dan 8 gacha
  },
- "tg_post": "Telegram uchun HTML post (<b>, <i> teglar bilan), 600-900 belgi: sarlavha, nima uchun foydali, 3 ta g'oya, oxirida {HAVOLA_ASL} va {HAVOLA_BOT} joy belgilari",
- "sotuv_posti": "shu videoga bog'liq yumshoq sotuv posti (HTML), 350-500 belgi, oxirida {HAVOLA_BOT}"
+ "tg_post": "Telegram post, TOZA MATN (hech qanday HTML/markdown belgisi, <b>, ** yo'q). Qoidalar pastda.",
+ "pdf_reply": "PDF fayl ostiga qisqa matn, 1-2 gap + 1 emoji, PDF nima berishini aytadi",
+ "cover": {"sarlavha": "cover rasmdagi katta yozuv: <=9 so'z, qiziqtiruvchi, savol yoki raqamli va'da (masalan: Zoom'siz 1,3 million dollar ishlash mumkinmi?)", "urgu": "sarlavhadagi qizil ajratiladigan 1-3 so'z (sarlavhada aynan shunday yozilgan bo'lsin)", "teg": "<=40 belgi, masalan: YouTube'da bor, o'zbekchada yo'q"},
+ "sotuv_posti": "shu videoga bog'liq yumshoq sotuv posti, TOZA MATN, 350-500 belgi, oxirida {HAVOLA_BOT}"
 }
+
+TG POST QOIDALARI (tg_post maydoni):
+- Toza matn: <b>, <a>, **, # kabi belgilar BO'LMASIN. Havolalar oddiy to'liq URL ko'rinishida, har biri alohida qatorda.
+- Tuzilma (bo'sh qator bilan ajratilgan qisqa bloklar): 1) 1-qator hook: savol yoki hayratlanarli raqam, bitta emoji. 2) 2-3 qisqa gapda nima uchun qiziq (hikoya, qarama-qarshilik). 3) "Qanday?" va 3 ta g'oya: har biri raqam-emoji (1️⃣ 2️⃣ 3️⃣) + qisqa sarlavha + 1-2 gap. 4) kliffxenger: videoning qiziq joyi vaqti bilan, javobini ochma. 5) pastda uch qator: 📄 PDF haqida, ▶️ {HAVOLA_ASL}, 🎧 {HAVOLA_BOT}.
+- Qisqa va uzun gaplarni almashtir; o'qiganda "yana o'qigim keladi" degan ritm bo'lsin. Jami 700-1000 belgi.
+- Emoji me'yorida: butun postda 6-9 tadan ko'p emas. Bo'rttirma va yolg'on va'da yo'q: sarlavha videoning ichida haqiqatan bor narsani aytsin.
 
 Video sarlavhasi: __TITLE__
 Kanal: __CHANNEL__
@@ -220,6 +228,13 @@ def _validate(d: dict) -> dict:
     for k in ("hook", "ovoz_matni", "sahnalar", "cta", "izoh"):
         if not d["reel"].get(k):
             raise ValueError(f"reel.{k} yo'q")
+    d.setdefault("pdf_reply", "📄 Videoning qisqa xulosasi: asosiy g'oyalar va bugunoq qiladigan qadamlar.")
+    c = d.setdefault("cover", {})
+    if not isinstance(c, dict):
+        c = d["cover"] = {}
+    c.setdefault("sarlavha", d.get("sarlavha", ""))
+    c.setdefault("urgu", "")
+    c.setdefault("teg", "YouTube'da bor, o'zbekchada yo'q")
     d.setdefault("kimga", "")
     d.setdefault("qadamlar", [])
     d["reel"].setdefault("ekran_matnlari", [])
@@ -439,19 +454,45 @@ Davomiylik: ~{r.get('davomiylik_s', 70)} soniya · Muqova kadri: 3,5–4 soniya 
 """
 
 
+def plain(t: str) -> str:
+    """Model tasodifan HTML/markdown yozib yuborsa ham, Telegramga to'g'ridan-to'g'ri tashlanadigan toza matn qaytaradi."""
+    t = t or ""
+    t = re.sub(r'<a\s+href="([^"]+)"[^>]*>(.*?)</a>', lambda m: f"{m.group(2)}: {m.group(1)}" if m.group(2).strip() and m.group(2).strip() not in m.group(1) else m.group(1), t, flags=re.S)
+    t = re.sub(r"</?(b|i|u|s|strong|em|code|pre)>", "", t, flags=re.I)
+    t = re.sub(r"<br\s*/?>", "\n", t, flags=re.I)
+    t = re.sub(r"<[^>]+>", "", t)
+    t = t.replace("**", "").replace("__", "")
+    t = re.sub(r"^#{1,6}\s*", "", t, flags=re.M)
+    return re.sub(r"\n{3,}", "\n\n", t).strip()
+
+
 def build_tg_md(data: dict, meta: dict) -> str:
     asl, bot = meta["url"], bot_link(meta["video_id"], "kanal")
-    post = data["tg_post"].replace("{HAVOLA_ASL}", asl).replace("{HAVOLA_BOT}", bot)
-    sale = data["sotuv_posti"].replace("{HAVOLA_BOT}", bot)
-    return f"""# Telegram postlar: {data['sarlavha']}
+    post = plain(data["tg_post"]).replace("{HAVOLA_ASL}", asl).replace("{HAVOLA_BOT}", bot)
+    sale = plain(data["sotuv_posti"]).replace("{HAVOLA_BOT}", bot)
+    reply = plain(data.get("pdf_reply", ""))
+    line = "-" * 34
+    return f"""TELEGRAM POST: {data['sarlavha']}
 
-## 1) Foydali post (xulosa.pdf bilan birga yuboring)
+1-QADAM. Rasm: cover_post.png faylini kanalga joylang
+(post matni shu rasmning tagiga qo'yiladi).
+
+2-QADAM. Post matni (butunini nusxa qilib rasm tagiga qo'ying)
+{line}
 {post}
+{line}
 
-Tugma: "▶️ O'zbekcha eshit" → {bot}
+3-QADAM. Postga javob (reply) sifatida xulosa.pdf ni yuboring, ostiga yozing:
+{line}
+{reply}
+{line}
 
-## 2) Sotuv posti (har 4–5 foydali postdan keyin bitta)
+4-QADAM. Tugma (kanal postiga qo'shiladigan): "▶️ O'zbekcha eshit" -> {bot}
+
+SOTUV POSTI (har 4-5 foydali postdan keyin bitta, rasmsiz yoki logotip bilan)
+{line}
 {sale}
+{line}
 """
 
 
@@ -507,6 +548,13 @@ def build_pack(url: str, transcript_file: str = "", note: str = "") -> Path:
     (out / "reel_ssenariy.md").write_text(build_reel_md(data, meta), encoding="utf-8")
     (out / "tg_post.md").write_text(build_tg_md(data, meta), encoding="utf-8")
     pdf_ok = render_pdf(build_pdf_html(data, meta), out / "xulosa.pdf")
+    try:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from cover import make_covers
+        c = data["cover"]
+        make_covers(c["sarlavha"], c.get("urgu", ""), c.get("teg", ""), out)
+    except Exception as e:
+        log(f"  (cover rasm yasalmadi: {str(e)[:100]})")
     (out / "meta.json").write_text(json.dumps({"meta": meta, "kontent": data}, ensure_ascii=False, indent=2), encoding="utf-8")
     update_csv({
         "sana": datetime.date.today().isoformat(), "video_id": vid, "sarlavha_uz": data["sarlavha"],

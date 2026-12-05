@@ -128,3 +128,12 @@ async def recent_items(db: AsyncSession, limit: int = 15) -> List[Tuple[LibraryI
         .group_by(LibraryItem.id).order_by(LibraryItem.id.desc()).limit(limit)
     )).all()
     return [(r[0], int(r[1])) for r in rows]
+
+
+async def new_public_items(db: AsyncSession, limit: int = 8) -> List[LibraryItem]:
+    """Admin qo'shgan/ochiq litsenziyali (own, cc, permission) tayyor videolar: foydalanuvchi soni shart emas."""
+    rows = (await db.execute(
+        select(LibraryItem).where(LibraryItem.tg_file_id.isnot(None), LibraryItem.license.in_(LIBRARY_PUBLIC_LICENSES))
+        .order_by(LibraryItem.id.desc()).limit(limit)
+    )).scalars().all()
+    return list(rows)

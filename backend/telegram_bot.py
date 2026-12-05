@@ -1,3 +1,4 @@
+import os
 import re
 import html
 import uuid
@@ -78,7 +79,8 @@ def main_keyboard() -> InlineKeyboardMarkup:
     rows = [[
         InlineKeyboardButton(text="💎 Tariflar", callback_data="show_plans"),
         InlineKeyboardButton(text="ℹ️ Qo'llanma", callback_data="show_help"),
-    ]]
+    ], [InlineKeyboardButton(text="📂 Videolarim", callback_data="history"),
+        InlineKeyboardButton(text="🎁 Bonus", callback_data="show_top")]]
     if is_public_url(PUBLIC_BASE_URL):
         rows.insert(0, [InlineKeyboardButton(text="🌐 Veb-sayt", url=PUBLIC_BASE_URL)])
     return InlineKeyboardMarkup(inline_keyboard=rows)
@@ -141,7 +143,7 @@ def start_text(user: User, usage: dict) -> str:
         "2️⃣ Ovozni tanlang (erkak yoki ayol)\n"
         "3️⃣ Tayyor dublyaj qilingan videoni oling\n\n"
         f"🎁 Qolgan videolar: <b>{usage['videos_remaining']}</b> ({esc(usage['plan_name'])})\n"
-        "Buyruqlar: /tarif · /profil · /taklif · /yordam"
+        "Buyruqlar: /tarif · /tarix · /profil · /taklif · /yordam"
     )
 
 
@@ -153,8 +155,55 @@ def back_kb(target: str = "home", text: str = "⬅️ Orqaga") -> InlineKeyboard
     return InlineKeyboardMarkup(inline_keyboard=[back_row(target, text)])
 
 
+async def _login_confirm(message: types.Message, token: str):
+    """Saytdan kelgan kirish so'rovi: egasidan tasdiq so'raymiz (boshqa birov havola yuborib aldamasligi uchun)."""
+    from backend import tg_login
+    await get_or_create_telegram_user(message.from_user)
+    if not tg_login.is_pending(token):
+        await message.answer("⌛ Bu kirish havolasi eskirgan. Saytda «Telegram orqali kirish» tugmasini qayta bosing.")
+        return
+    await message.answer(
+        "🔐 <b>Tilmochbek saytiga kirish</b>\n\nSayt sizning Telegram hisobingiz bilan kirishni so'rayapti. "
+        "Buni siz boshlagan bo'lsangiz, tasdiqlang.\n<i>Agar siz so'ramagan bo'lsangiz, «Bekor qilish»ni bosing.</i>",
+        parse_mode=ParseMode.HTML,
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(text="✅ Tasdiqlayman", callback_data=f"tgl:ok:{token}"),
+            InlineKeyboardButton(text="✖️ Bekor qilish", callback_data=f"tgl:no:{token}")]]))
+
+
+async def handle_login_callback(query: types.CallbackQuery):
+    from backend import tg_login
+    parts = (query.data or "").split(":", 2)
+    if len(parts) < 3:
+        await query.answer()
+        return
+    action, token = parts[1], parts[2]
+    if action == "no":
+        tg_login.cancel(token)
+        await query.answer()
+        await safe_edit(query.message, "✖️ Kirish bekor qilindi.")
+        return
+    user = await get_or_create_telegram_user(query.from_user)
+    if tg_login.approve(token, user.id):
+        await query.answer("Tayyor!")
+        await safe_edit(query.message, "✅ <b>Kirish tasdiqlandi.</b> Saytga qaytishingiz mumkin, u o'zi ochiladi.",
+                        parse_mode=ParseMode.HTML)
+    else:
+        await query.answer("Havola eskirgan", show_alert=True)
+        await safe_edit(query.message, "⌛ Bu kirish havolasi eskirgan. Saytda qayta urinib ko'ring.")
+
+
 async def handle_start_command(message: types.Message):
     parts = (message.text or "").split(maxsplit=1)
+    arg0 = parts[1].strip() if len(parts) > 1 else ""
+    if arg0.startswith("login_"):
+        await _login_confirm(message, arg0[6:])
+        return
+    if arg0.startswith("buy_"):
+        # saytdagi "Sotib olish" tugmasi: foydalanuvchini tarif ekraniga olib boramiz
+        await get_or_create_telegram_user(message.from_user)
+        await handle_plans_command(message)
+        return
     user = await get_or_create_telegram_user(message.from_user, parts[1].strip() if len(parts) > 1 else None)
     async with get_db_context() as db:
         usage = await get_usage(db, user)
@@ -182,7 +231,7 @@ def help_text() -> str:
         "• Yoki 20 MB gacha video fayl yuboring\n"
         "• Dublyaj odatda 1–3 daqiqa oladi\n"
         f"• Tayyor fayllar serverda {int(FILE_TTL_HOURS)} soat saqlanadi\n\n"
-        "/tarif — tariflar va to'lov\n/profil — qolgan videolar\n/top — eng ko'p tarjima qilingan videolar (bonus)\n/taklif — do'st taklif qilib +1 video oling"
+        "/tarif — tariflar va to'lov\n/tarix — oxirgi videolar va yuklab olish havolalari\n/profil — qolgan videolar\n/top — eng ko'p tarjima qilingan videolar (bonus)\n/taklif — do'st taklif qilib +1 video oling"
         + (f"\n\nYordam: {esc(SUPPORT_CONTACT)}" if SUPPORT_CONTACT else "")
     )
 
@@ -436,7 +485,12 @@ async def process_job(chat_id: int, status_msg: types.Message, source: str, is_y
         out_path = Path(result["out_file"])
         title = result["title"]
         caption = f"✅ <b>{esc(title[:200])}</b>\n⏱ {result['duration'] / 60:.1f} daqiqa · 🎙 Tilmochbek"
-        if out_path.stat().st_size > TG_UPLOAD_LIMIT:
+        link = f"{PUBLIC_BASE_URL}/d/{job_id}" if is_public_url(PUBLIC_BASE_URL) else None
+        kb = InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text=f"📥 Yuklab olish ({int(FILE_TTL_HOURS)} soat)", url=link)],
+            [InlineKeyboardButton(text="📂 Videolarim", callback_data="history")]]) if link else None
+        # Katta videoni qayta siqish (Railway'da sekin va sifatni buzadi) o'rniga yuklab olish havolasi beramiz.
+        if out_path.stat().st_size > TG_UPLOAD_LIMIT and os.getenv("TG_SHRINK", "0") == "1":
             await safe_edit(status_msg, "🗜 Video Telegram uchun siqilmoqda...")
             small = await asyncio.to_thread(_shrink_for_telegram, out_path, float(result.get("duration") or 0))
             if small:
@@ -444,20 +498,16 @@ async def process_job(chat_id: int, status_msg: types.Message, source: str, is_y
         if out_path.stat().st_size <= TG_UPLOAD_LIMIT:
             await safe_edit(status_msg, "🚀 Dublyaj tayyor! Video yuborilmoqda...")
             sent = await status_msg.bot.send_video(chat_id=chat_id, video=FSInputFile(str(out_path), filename="tilmochbek.mp4"),
-                                                   caption=caption, parse_mode=ParseMode.HTML, supports_streaming=True)
+                                                   caption=caption, parse_mode=ParseMode.HTML, supports_streaming=True,
+                                                   reply_markup=kb)
             if is_youtube:
                 await _remember_in_library(user, source, voice_gender, title, float(result.get("duration") or 0), sent)
             await status_msg.delete()
-            # Telegram videoni o'zida saqlaydi (file_id orqali qayta yuborish bepul): serverda nusxa qoldirmaymiz, joy tejaladi
-            for f in {out_path, Path(result["out_file"])}:
-                try:
-                    f.unlink(missing_ok=True)
-                except OSError:
-                    pass
-        elif is_public_url(PUBLIC_BASE_URL):
-            link = f"{PUBLIC_BASE_URL}{result['video_url']}"
-            await safe_edit(status_msg, f"{caption}\n\n📥 Video katta (50 MB dan oshiq), yuklab oling "
-                            f"({int(FILE_TTL_HOURS)} soat ichida):\n{link}", parse_mode=ParseMode.HTML)
+        elif link:
+            await safe_edit(status_msg,
+                            f"{caption}\n\n📥 Video katta (Telegram 50 MB dan oshiq fayl yubormaydi). "
+                            f"Havola {int(FILE_TTL_HOURS)} soat amal qiladi. Keyinroq ham /tarix orqali topasiz.",
+                            parse_mode=ParseMode.HTML, reply_markup=kb)
         else:
             await safe_edit(status_msg, f"{caption}\n\n⚠️ Video 50 MB dan katta. Uni veb-saytdan yuklab oling.",
                             parse_mode=ParseMode.HTML)
@@ -533,21 +583,97 @@ async def _deliver_from_library(msg: types.Message, user: User, url: str, gender
         return False
 
 
+# ---------- tarix: oxirgi videolar va 24 soatlik havolalar ----------
+
+async def _history_view(user: User):
+    from backend.models import DubJob
+    async with get_db_context() as db:
+        rows = (await db.execute(select(DubJob).where(DubJob.user_id == user.id, DubJob.status == "completed")
+                                 .order_by(DubJob.created_at.desc()).limit(12))).scalars().all()
+    ttl = FILE_TTL_HOURS * 3600
+    now = time.time()
+    live, expired = [], []
+    for j in rows:
+        p = Path(j.output_path) if j.output_path else None
+        if p and p.exists():
+            left = max(0.0, ttl - (now - p.stat().st_mtime))
+            live.append((j, left))
+        else:
+            expired.append(j)
+    if not rows:
+        return "📂 <b>Videolarim</b>\n\nHali video yo'q. YouTube havolasini yuboring.", InlineKeyboardMarkup(inline_keyboard=[back_row("home")])
+    lines = ["📂 <b>Videolarim</b>", f"Tayyor videolar {int(FILE_TTL_HOURS)} soat saqlanadi, shu vaqt ichida yuklab oling.\n"]
+    buttons = []
+    for j, left in live[:8]:
+        h, m = int(left // 3600), int(left % 3600 // 60)
+        lines.append(f"• {esc(j.video_title[:60])} — <i>{h} soat {m} daq qoldi</i>")
+        buttons.append([InlineKeyboardButton(text=f"📥 {j.video_title[:36]}", url=f"{PUBLIC_BASE_URL}/d/{j.id}")])
+    for j in expired[:4]:
+        lines.append(f"⌛ {esc(j.video_title[:60])} — muddati tugagan")
+    if expired:
+        lines.append("\nMuddati tugagan videoni qayta kerak bo'lsa, havolasini yuboring.")
+    buttons.append(back_row("home", "🏠 Bosh menyu"))
+    return "\n".join(lines), InlineKeyboardMarkup(inline_keyboard=buttons)
+
+
+async def handle_history_command(message: types.Message):
+    user = await get_or_create_telegram_user(message.from_user)
+    text, kb = await _history_view(user)
+    await message.answer(text, parse_mode=ParseMode.HTML, reply_markup=kb)
+
+
+async def handle_history_callback(query: types.CallbackQuery):
+    user = await get_or_create_telegram_user(query.from_user)
+    text, kb = await _history_view(user)
+    await query.answer()
+    await safe_edit(query.message, text, parse_mode=ParseMode.HTML, reply_markup=kb)
+
+
+def _library_view(fresh, top):
+    """Kutubxona oynasi: yangi ochiq videolar + ko'p so'ralganlar (har biriga bonus tugmasi)."""
+    lines, buttons, seen, n = ["🎁 <b>Bonus kutubxonasi</b>", "Tayyor videolar tarjima limitingizdan ayirilmaydi.\n"], [], set(), 0
+    if fresh:
+        lines.append("🆕 <b>Yangi qo'shilganlar</b>")
+        for item in fresh:
+            n += 1
+            seen.add(item.id)
+            credit = f" · {esc(item.credit)}" if item.credit else ""
+            lines.append(f"{n}. <b>{esc(item.title[:80])}</b>{credit}")
+            buttons.append([InlineKeyboardButton(text=f"🎁 {n}-ni olish", callback_data=f"lib:{item.id}")])
+    hot = [(i, u) for i, u in top if i.id not in seen]
+    if hot:
+        lines.append("\n🔥 <b>Ko'p so'ralganlar</b>")
+        for item, users_n in hot:
+            n += 1
+            lines.append(f"{n}. <b>{esc(item.title[:80])}</b> — {users_n} kishi")
+            buttons.append([InlineKeyboardButton(text=f"🎁 {n}-ni olish", callback_data=f"lib:{item.id}")])
+    buttons.append(back_row("home", "🏠 Bosh menyu"))
+    return "\n".join(lines), InlineKeyboardMarkup(inline_keyboard=buttons)
+
+
 async def handle_top_command(message: types.Message):
     async with get_db_context() as db:
-        rows = await lib.top_items(db)
-    if not rows:
-        await message.answer("🔥 Eng ko'p tarjima qilingan videolar ro'yxati hali shakllanmoqda. YouTube havolasini yuboring, "
-                             "ko'p so'ralgan videolar shu yerda paydo bo'ladi.")
+        fresh = await lib.new_public_items(db)
+        top = await lib.top_items(db)
+    if not fresh and not top:
+        await message.answer("🎁 Bonus kutubxonasi hali to'lmoqda. Tez orada tayyor videolar shu yerda paydo bo'ladi. "
+                             "Hozircha YouTube havolasini yuboring.", reply_markup=back_kb("home", "🏠 Bosh menyu"))
         return
-    lines = ["🔥 <b>Eng ko'p tarjima qilingan videolar</b>\n"]
-    buttons = []
-    for i, (item, users_n) in enumerate(rows, 1):
-        lines.append(f"{i}. <b>{esc(item.title[:80])}</b> — {users_n} kishi · <a href=\"{esc(item.url)}\">asl video</a>")
-        buttons.append([InlineKeyboardButton(text=f"🎁 {i}-ni bonus sifatida olish", callback_data=f"lib:{item.id}")])
-    lines.append("\nBonus tayyor videolar uchun beriladi va tarjima limitingizdan ayirilmaydi.")
-    await message.answer("\n".join(lines), parse_mode=ParseMode.HTML, disable_web_page_preview=True,
-                         reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons + [back_row("home", "🏠 Bosh menyu")]))
+    text, kb = _library_view(fresh, top)
+    await message.answer(text, parse_mode=ParseMode.HTML, disable_web_page_preview=True, reply_markup=kb)
+
+
+async def handle_top_callback(query: types.CallbackQuery):
+    async with get_db_context() as db:
+        fresh = await lib.new_public_items(db)
+        top = await lib.top_items(db)
+    await query.answer()
+    if not fresh and not top:
+        await safe_edit(query.message, "🎁 Bonus kutubxonasi hali to'lmoqda. Tez orada tayyor videolar shu yerda paydo bo'ladi.",
+                        reply_markup=back_kb("home", "🏠 Bosh menyu"))
+        return
+    text, kb = _library_view(fresh, top)
+    await safe_edit(query.message, text, parse_mode=ParseMode.HTML, disable_web_page_preview=True, reply_markup=kb)
 
 
 async def handle_library_callback(query: types.CallbackQuery):
@@ -640,6 +766,9 @@ def setup_handlers(d: Dispatcher):
     d.message.register(handle_activate_command, Command("activate"))
     d.message.register(handle_id_command, Command("id"))
     d.message.register(handle_top_command, Command("top"))
+    d.message.register(handle_history_command, Command("tarix", "videolarim"))
+    d.callback_query.register(handle_history_callback, F.data == "history")
+    d.callback_query.register(handle_top_callback, F.data == "show_top")
     d.message.register(handle_lib_command, Command("lib"))
     d.message.register(handle_xarajat_command, Command("xarajat"))
     d.message.register(handle_libset_command, Command("libset"))
@@ -647,6 +776,7 @@ def setup_handlers(d: Dispatcher):
     d.message.register(handle_libadd, F.video, F.caption.startswith("/libadd"))
     from backend import tg_payments
     tg_payments.register(d)
+    d.callback_query.register(handle_login_callback, F.data.startswith("tgl:"))
     d.callback_query.register(handle_home_callback, F.data == "home")
     d.callback_query.register(handle_profile_callback, F.data == "profile")
     d.callback_query.register(handle_help_callback, F.data == "show_help")
@@ -670,6 +800,7 @@ async def start_telegram_bot():
             await bot.set_my_commands([
                 types.BotCommand(command="start", description="Boshlash"),
                 types.BotCommand(command="tarif", description="Tariflar va to'lov"),
+                types.BotCommand(command="tarix", description="Videolarim va yuklab olish havolalari"),
                 types.BotCommand(command="profil", description="Mening hisobim"),
                 types.BotCommand(command="top", description="Eng ko'p tarjima qilingan videolar"),
                 types.BotCommand(command="taklif", description="Do'st taklif qilish (+1 video)"),

@@ -53,6 +53,8 @@ TELEGRAM_BOT_USERNAME = os.getenv("TELEGRAM_BOT_USERNAME", "tilmoch_bek_bot").st
 
 # Public URL, limits, admin (production settings)
 PUBLIC_BASE_URL = os.getenv("PUBLIC_BASE_URL", f"http://localhost:{PORT}").strip().rstrip("/")
+if PUBLIC_BASE_URL and not PUBLIC_BASE_URL.startswith(("http://", "https://")):
+    PUBLIC_BASE_URL = "https://" + PUBLIC_BASE_URL  # Railway'da http(s):// yozilmagan bo'lsa ham havolalar ishlasin
 ALLOWED_ORIGINS = [o.strip() for o in os.getenv("ALLOWED_ORIGINS", PUBLIC_BASE_URL).split(",") if o.strip()]
 ADMIN_KEY = os.getenv("ADMIN_KEY", "").strip()
 ADMIN_TELEGRAM_IDS = {int(x) for x in os.getenv("ADMIN_TELEGRAM_IDS", "").replace(" ", "").split(",") if x.isdigit()}
