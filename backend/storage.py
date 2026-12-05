@@ -6,11 +6,11 @@ ombordan beriladi (imzolangan havola), shuning uchun Railway serveri trafikni ko
 Sozlanmagan bo'lsa enabled() == False: tizim eski tartibda (serverda FILE_TTL_HOURS soat) ishlaydi.
 
 O'zgaruvchilar (Railway Bucket "Variables" tabidagi AWS_* nomlari ham taniladi):
-  S3_ENDPOINT  | AWS_ENDPOINT_URL
+  S3_ENDPOINT  | AWS_ENDPOINT_URL | ENDPOINT
   S3_BUCKET    | AWS_S3_BUCKET_NAME
-  S3_ACCESS_KEY| AWS_ACCESS_KEY_ID
-  S3_SECRET_KEY| AWS_SECRET_ACCESS_KEY
-  S3_REGION    | AWS_DEFAULT_REGION   (bo'sh bo'lsa "auto")
+  S3_ACCESS_KEY| AWS_ACCESS_KEY_ID | ACCESS_KEY_ID
+  S3_SECRET_KEY| AWS_SECRET_ACCESS_KEY | SECRET_ACCESS_KEY
+  S3_REGION    | AWS_DEFAULT_REGION | REGION   (bo'sh bo'lsa "auto")
   S3_ADDRESSING | AWS_S3_URL_STYLE = auto | path | virtual  (Railway uchun avtomatik: virtual)
 """
 import os
@@ -34,11 +34,11 @@ def _env(*names: str, default: str = "") -> str:
     return default
 
 
-ENDPOINT = _env("S3_ENDPOINT", "AWS_ENDPOINT_URL", "AWS_ENDPOINT_URL_S3")
+ENDPOINT = _env("S3_ENDPOINT", "AWS_ENDPOINT_URL", "AWS_ENDPOINT_URL_S3", "ENDPOINT")
 BUCKET = _env("S3_BUCKET", "AWS_S3_BUCKET_NAME", "BUCKET")
-ACCESS_KEY = _env("S3_ACCESS_KEY", "AWS_ACCESS_KEY_ID")
-SECRET_KEY = _env("S3_SECRET_KEY", "AWS_SECRET_ACCESS_KEY")
-REGION = _env("S3_REGION", "AWS_DEFAULT_REGION", default="auto")
+ACCESS_KEY = _env("S3_ACCESS_KEY", "AWS_ACCESS_KEY_ID", "ACCESS_KEY_ID")
+SECRET_KEY = _env("S3_SECRET_KEY", "AWS_SECRET_ACCESS_KEY", "SECRET_ACCESS_KEY")
+REGION = _env("S3_REGION", "AWS_DEFAULT_REGION", "REGION", default="auto")
 ADDRESSING = _env("S3_ADDRESSING", "AWS_S3_URL_STYLE", default="auto").lower()
 if ADDRESSING == "auto" and any(h in ENDPOINT for h in ("railway.app", "storageapi.dev")):
     ADDRESSING = "virtual"       # Railway/Tigris bucketlari faqat virtual-hosted uslubni qabul qiladi
