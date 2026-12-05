@@ -7,7 +7,7 @@ Kanaldagi «Butun darsni o'zbekcha eshit» tugmasi shu havolaga ulanadi: odam bo
 Ishlatish (odatda kontent_paketi.bat va kanalga_yubor.bat o'zi chaqiradi):
     python kontent/dublyaj.py <YouTube havola> [--ovoz male|female] [--qayta]
 
-Kerak (.env): PUBLIC_BASE_URL (Railway sayti, https://...), ADMIN_KEY, GROQ_API_KEY, GEMINI_API_KEY.
+Kerak (.env): ADMIN_KEY (Railway'dagi bilan bir xil), GROQ_API_KEY, GEMINI_API_KEY.
 Omborni (Railway Bucket / R2) faqat Railway'ga ulaysiz: kompyuterda ombor kaliti KERAK EMAS.
 """
 import os
@@ -31,8 +31,13 @@ def log(msg: str):
     print(msg, flush=True)
 
 
+DEFAULT_SERVER = "https://tilmochbek-production.up.railway.app"
+
+
 def _base() -> str:
-    return (os.getenv("PUBLIC_BASE_URL") or "").strip().rstrip("/")
+    """Tavsiya serveri (Railway). .env dagi PUBLIC_BASE_URL ko'pincha vaqtinchalik cloudflare tunnel bo'ladi,
+    shuning uchun alohida TAVSIYA_SERVER ishlatiladi (bo'sh bo'lsa Railway manzili)."""
+    return (os.getenv("TAVSIYA_SERVER") or DEFAULT_SERVER).strip().rstrip("/")
 
 
 def _headers() -> dict:
@@ -40,8 +45,7 @@ def _headers() -> dict:
 
 
 def configured() -> bool:
-    b = _base()
-    return b.startswith("https://") and bool(os.getenv("ADMIN_KEY", "").strip())
+    return _base().startswith("https://") and bool(os.getenv("ADMIN_KEY", "").strip())
 
 
 def api(method: str, path: str, **kw):
@@ -180,7 +184,7 @@ def upload(path: str, upload_url: str):
 def ensure(url: str, vid: str, meta: dict, segments=None, work: Path = None, gender: str = "", force: bool = False) -> str:
     """Tavsiya ID sini qaytaradi (yo'q bo'lsa: dublyaj + yuklash + ro'yxatga olish). Xato bo'lsa '' va sababini yozadi."""
     if not configured():
-        log("  DIQQAT: .env da PUBLIC_BASE_URL (https://...) yoki ADMIN_KEY yo'q: dublyaj qilib bo'lmaydi.")
+        log("  DIQQAT: .env da ADMIN_KEY yo'q yoki TAVSIYA_SERVER noto'g'ri: dublyaj qilib bo'lmaydi.")
         return ""
     if not force:
         ex = find_existing(vid)
@@ -192,6 +196,9 @@ def ensure(url: str, vid: str, meta: dict, segments=None, work: Path = None, gen
     work.mkdir(parents=True, exist_ok=True)
     try:
         r = api("POST", "/api/admin/recommend/presign")
+        if r.status_code == 404:
+            log("  XATO: Railway serverida yangi kod yo'q. Avval github_yuklash.bat ni ishlating va deploy tugashini kuting.")
+            return ""
         if r.status_code == 403:
             log("  XATO: ADMIN_KEY Railway'dagi bilan bir xil emas (.env ni tekshiring).")
             return ""

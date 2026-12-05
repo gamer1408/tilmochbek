@@ -23,6 +23,7 @@ TAVSIYA VIDEO (kanaldagi «Butun darsni o'zbekcha eshit» tugmasi)
    Dublyajsiz faqat paket kerak bo'lsa:  kontent_paketi.bat <havola> --dublyajsiz
    Paket bor, lekin dublyaj yo'q bo'lsa:  kanalga_yubor.bat o'zi dublyaj qiladi (yoki: python kontent\dublyaj.py <havola>).
    Qayta dublyaj:  python kontent\dublyaj.py <havola> --qayta     Ovoz:  --ovoz female
-   Kerak: .env da PUBLIC_BASE_URL (https://...), ADMIN_KEY, GROQ_API_KEY, GEMINI_API_KEY.
+   Kerak: .env da ADMIN_KEY (Railway'dagi bilan bir xil), GROQ_API_KEY, GEMINI_API_KEY.
+   Server manzili: Railway (tilmochbek-production.up.railway.app); o'zgartirish uchun .env ga TAVSIYA_SERVER=https://...
    Ombor (Railway Bucket) faqat Railway'ga ulanadi; kompyuterda ombor kaliti kerak emas.
    Tavsiyani yashirish:  POST /api/admin/recommend/<ID>/active?on=0  (X-Admin-Key bilan).
