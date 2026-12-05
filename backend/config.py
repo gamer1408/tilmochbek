@@ -62,6 +62,9 @@ FILE_TTL_HOURS = float(os.getenv("FILE_TTL_HOURS", "24"))
 MAX_PARALLEL_JOBS = max(1, int(os.getenv("MAX_PARALLEL_JOBS", "2")))
 PAYMENT_INFO = os.getenv("PAYMENT_INFO", "To'lov uchun admin bilan bog'laning.").strip()
 SUPPORT_CONTACT = os.getenv("SUPPORT_CONTACT", "").strip()
+# Chek tasdiqlanadigan Telegram kanal (bot unda admin bo'lishi kerak). Bo'sh qolsa chek adminlarning shaxsiy chatiga boradi.
+_pc = os.getenv("PAYMENT_CHANNEL_ID", "-1005791043035").strip()
+PAYMENT_CHANNEL_ID = int(_pc) if _pc.lstrip("-").isdigit() else None
 
 # Click (Uzbekistan) merchant credentials - payments are enabled only when all three are set
 CLICK_SERVICE_ID = os.getenv("CLICK_SERVICE_ID", "").strip()

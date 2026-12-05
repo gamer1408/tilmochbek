@@ -131,12 +131,8 @@ async def get_or_create_telegram_user(tg_user: types.User, start_arg: Optional[s
 
 # ---------- commands ----------
 
-async def handle_start_command(message: types.Message):
-    parts = (message.text or "").split(maxsplit=1)
-    user = await get_or_create_telegram_user(message.from_user, parts[1].strip() if len(parts) > 1 else None)
-    async with get_db_context() as db:
-        usage = await get_usage(db, user)
-    text = (
+def start_text(user: User, usage: dict) -> str:
+    return (
         f"👋 <b>Assalomu alaykum, {esc(user.full_name)}!</b>\n\n"
         "🎬 <b>Tilmochbek</b> — YouTube videolarni sun'iy intellekt yordamida <b>o'zbek tiliga</b> "
         "tabiiy ovozda dublyaj qiladi.\n\n"
@@ -147,13 +143,36 @@ async def handle_start_command(message: types.Message):
         f"🎁 Qolgan videolar: <b>{usage['videos_remaining']}</b> ({esc(usage['plan_name'])})\n"
         "Buyruqlar: /tarif · /profil · /taklif · /yordam"
     )
-    await message.answer(text, reply_markup=main_keyboard(), parse_mode=ParseMode.HTML)
+
+
+def back_row(target: str = "home", text: str = "⬅️ Orqaga"):
+    return [InlineKeyboardButton(text=text, callback_data=target)]
+
+
+def back_kb(target: str = "home", text: str = "⬅️ Orqaga") -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[back_row(target, text)])
+
+
+async def handle_start_command(message: types.Message):
+    parts = (message.text or "").split(maxsplit=1)
+    user = await get_or_create_telegram_user(message.from_user, parts[1].strip() if len(parts) > 1 else None)
+    async with get_db_context() as db:
+        usage = await get_usage(db, user)
+    await message.answer(start_text(user, usage), reply_markup=main_keyboard(), parse_mode=ParseMode.HTML)
     # Telegram kanaldagi "O'zbekcha eshit" tugmasi: t.me/bot?start=v_<YouTube ID>[__manba]
     arg = parts[1].strip() if len(parts) > 1 else ""
     if arg.startswith("v_"):
         vid = arg[2:].split("__", 1)[0]
         if re.fullmatch(r"[\w\-]{6,20}", vid):
             await _offer_voice(message, user, f"https://www.youtube.com/watch?v={vid}")
+
+
+async def handle_home_callback(query: types.CallbackQuery):
+    user = await get_or_create_telegram_user(query.from_user)
+    async with get_db_context() as db:
+        usage = await get_usage(db, user)
+    await query.answer()
+    await safe_edit(query.message, start_text(user, usage), reply_markup=main_keyboard(), parse_mode=ParseMode.HTML)
 
 
 def help_text() -> str:
@@ -177,50 +196,56 @@ def plans_text() -> str:
         bonus_txt = "cheksiz" if bonus >= 9999 else f"{bonus} ta"
         lines.append(f"• <b>{p['name']}</b> — {price}{old}\n   {p['videos']} ta video / {p['days']} kun, "
                      f"har biri {p['max_minutes']} daqiqagacha\n   🎁 + {bonus_txt} tayyor video bonus")
-    if click_enabled():
-        lines.append("\n💳 Quyidagi tugmalardan birini bosib <b>Click</b> orqali to'lang, tarif avtomatik yoqiladi.")
-    else:
-        lines.append(f"\n💳 <b>To'lov:</b> {esc(PAYMENT_INFO)}\nTo'lovdan so'ng chekni yuboring, tarif shu zahoti yoqiladi.")
+    lines.append("\n👇 Kerakli tarifni tanlang, to'lov usulini ko'rsataman.")
     return "\n".join(lines)
 
 
-def plans_keyboard() -> Optional[InlineKeyboardMarkup]:
-    if not click_enabled():
-        return None
+def plans_keyboard() -> InlineKeyboardMarkup:
     rows = [[InlineKeyboardButton(text=f"💳 {p['name']} — {p['price']:,} so'm".replace(",", " "), callback_data=f"buy:{p['key']}")]
             for p in PLANS.values() if p["price"] > 0]
+    rows.append(back_row("home"))
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 async def handle_buy_callback(query: types.CallbackQuery):
+    """Tarif tanlandi: Click yoqilgan bo'lsa usul tanlanadi, aks holda to'g'ridan-to'g'ri karta/chek ekrani."""
+    from backend import tg_payments
     plan_key = (query.data or "").split(":", 1)[-1]
     if plan_key not in PLANS or plan_key == "free":
         await query.answer()
+        return
+    if not click_enabled():
+        await tg_payments.show_manual(query, plan_key)
         return
     user = await get_or_create_telegram_user(query.from_user)
     try:
         async with get_db_context() as db:
             _, url = await create_click_payment(db, user, plan_key)
     except ValueError:
-        await query.answer("Click hozircha yoqilmagan. Karta orqali to'lang.", show_alert=True)
+        await tg_payments.show_manual(query, plan_key)
         return
+    p = PLANS[plan_key]
     await query.answer()
-    await query.message.answer(
-        f"💳 <b>{PLANS[plan_key]['name']}</b> — {PLANS[plan_key]['price']:,} so'm".replace(",", " ") +
-        "\nTo'lash uchun pastdagi tugmani bosing. To'lov o'tgach tarif avtomatik yoqiladi.",
+    await safe_edit(
+        query.message,
+        f"💎 <b>{p['name']}</b> — <b>{p['price']:,} so'm</b>\n{p['videos']} ta video / {p['days']} kun\n\n"
+        "To'lov usulini tanlang:".replace(",", " "),
         parse_mode=ParseMode.HTML,
-        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="Click orqali to'lash", url=url)]]),
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="💳 Click orqali (avtomatik)", url=url)],
+            [InlineKeyboardButton(text="🧾 Karta orqali (chek yuborish)", callback_data=f"manual:{plan_key}")],
+            back_row("show_plans", "⬅️ Tariflarga qaytish")]),
     )
 
 
 async def handle_help_callback(query: types.CallbackQuery):
-    await query.message.answer(help_text(), parse_mode=ParseMode.HTML)
     await query.answer()
+    await safe_edit(query.message, help_text(), parse_mode=ParseMode.HTML, reply_markup=back_kb())
 
 
 async def handle_plans_callback(query: types.CallbackQuery):
-    await query.message.answer(plans_text(), parse_mode=ParseMode.HTML, reply_markup=plans_keyboard())
     await query.answer()
+    await safe_edit(query.message, plans_text(), parse_mode=ParseMode.HTML, reply_markup=plans_keyboard())
 
 
 async def handle_plans_command(message: types.Message):
@@ -228,21 +253,35 @@ async def handle_plans_command(message: types.Message):
 
 
 async def handle_help_command(message: types.Message):
-    await message.answer(help_text(), parse_mode=ParseMode.HTML)
+    await message.answer(help_text(), parse_mode=ParseMode.HTML, reply_markup=back_kb("home", "🏠 Bosh menyu"))
+
+
+async def _profile_text(user: User) -> str:
+    async with get_db_context() as db:
+        usage = await get_usage(db, user, 1 if user.telegram_id in _busy_users else 0)
+    exp = f"\nTarif muddati: <b>{usage['expires_at'][:10]}</b> gacha" if usage["expires_at"] else ""
+    return (
+        f"👤 <b>{esc(user.full_name)}</b>\nTarif: <b>{esc(usage['plan_name'])}</b>{exp}\n"
+        f"Ishlatilgan: <b>{usage['videos_used']}/{usage['videos_total']}</b>\n"
+        f"Qolgan videolar: <b>{usage['videos_remaining']}</b> (shundan bonus: {usage['bonus_videos']})\n"
+        f"Eng uzun video: {usage['max_minutes']} daqiqa"
+    )
+
+
+def _profile_kb() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="💎 Tariflar", callback_data="show_plans")], back_row("home")])
 
 
 async def handle_profile_command(message: types.Message):
     user = await get_or_create_telegram_user(message.from_user)
-    async with get_db_context() as db:
-        usage = await get_usage(db, user, 1 if user.telegram_id in _busy_users else 0)
-    exp = f"\nTarif muddati: <b>{usage['expires_at'][:10]}</b> gacha" if usage["expires_at"] else ""
-    await message.answer(
-        f"👤 <b>{esc(user.full_name)}</b>\nTarif: <b>{esc(usage['plan_name'])}</b>{exp}\n"
-        f"Ishlatilgan: <b>{usage['videos_used']}/{usage['videos_total']}</b>\n"
-        f"Qolgan videolar: <b>{usage['videos_remaining']}</b> (shundan bonus: {usage['bonus_videos']})\n"
-        f"Eng uzun video: {usage['max_minutes']} daqiqa",
-        parse_mode=ParseMode.HTML,
-    )
+    await message.answer(await _profile_text(user), parse_mode=ParseMode.HTML, reply_markup=_profile_kb())
+
+
+async def handle_profile_callback(query: types.CallbackQuery):
+    user = await get_or_create_telegram_user(query.from_user)
+    await query.answer()
+    await safe_edit(query.message, await _profile_text(user), parse_mode=ParseMode.HTML, reply_markup=_profile_kb())
 
 
 async def handle_referral_command(message: types.Message):
@@ -251,7 +290,7 @@ async def handle_referral_command(message: types.Message):
     await message.answer(
         f"🎁 <b>Do'stingizni taklif qiling</b> — har bir yangi foydalanuvchi uchun +{REFERRAL_BONUS_VIDEOS} bepul video!\n\n"
         f"Sizning havolangiz:\n{link}",
-        parse_mode=ParseMode.HTML,
+        parse_mode=ParseMode.HTML, reply_markup=back_kb("home", "🏠 Bosh menyu"),
     )
 
 
@@ -502,7 +541,7 @@ async def handle_top_command(message: types.Message):
         buttons.append([InlineKeyboardButton(text=f"🎁 {i}-ni bonus sifatida olish", callback_data=f"lib:{item.id}")])
     lines.append("\nBonus tayyor videolar uchun beriladi va tarjima limitingizdan ayirilmaydi.")
     await message.answer("\n".join(lines), parse_mode=ParseMode.HTML, disable_web_page_preview=True,
-                         reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons))
+                         reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons + [back_row("home", "🏠 Bosh menyu")]))
 
 
 async def handle_library_callback(query: types.CallbackQuery):
@@ -600,6 +639,10 @@ def setup_handlers(d: Dispatcher):
     d.message.register(handle_libset_command, Command("libset"))
     d.callback_query.register(handle_library_callback, F.data.startswith("lib:"))
     d.message.register(handle_libadd, F.video, F.caption.startswith("/libadd"))
+    from backend import tg_payments
+    tg_payments.register(d)
+    d.callback_query.register(handle_home_callback, F.data == "home")
+    d.callback_query.register(handle_profile_callback, F.data == "profile")
     d.callback_query.register(handle_help_callback, F.data == "show_help")
     d.callback_query.register(handle_plans_callback, F.data == "show_plans")
     d.callback_query.register(handle_buy_callback, F.data.startswith("buy:"))
