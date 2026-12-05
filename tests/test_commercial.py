@@ -48,7 +48,7 @@ def test_guest_cannot_dub_and_history_private(client):
     c, _ = client
     r = c.post("/api/dub", json={"url": "https://youtu.be/dQw4w9WgXcQ"})
     assert r.status_code == 401
-    assert c.get("/api/history").json() == {"history": []}
+    assert c.get("/api/history").json()["history"] == []
 
 def test_url_validation(client):
     c, _ = client

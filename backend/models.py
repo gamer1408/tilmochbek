@@ -1,6 +1,6 @@
 import os
 import datetime
-from sqlalchemy import Column, Integer, BigInteger, String, Float, DateTime, Text, ForeignKey, UniqueConstraint
+from sqlalchemy import Column, Integer, BigInteger, String, Float, DateTime, Text, Boolean, ForeignKey, UniqueConstraint
 from sqlalchemy.orm import declarative_base, relationship
 
 Base = declarative_base()
@@ -65,6 +65,7 @@ class DubJob(Base):
     user = relationship("User", back_populates="jobs")
 
     def to_dict(self):
+        remote = bool(self.output_path) and str(self.output_path).startswith("s3:")
         return {
             "id": self.id,
             "user_id": self.user_id,
@@ -76,9 +77,10 @@ class DubJob(Base):
             "progress": self.progress,
             "step": self.step,
             "error": self.error,
-            "video_url": self.video_url,
+            "video_url": f"/d/{self.id}/video" if remote else self.video_url,
             "thumbnail": self.thumbnail,
-            "expired": bool(self.output_path) and not os.path.exists(self.output_path),
+            "expired": bool(self.output_path) and not remote and not os.path.exists(self.output_path),
+            "permanent": remote,
             "created_at": self.created_at.isoformat() if self.created_at else None
         }
 
@@ -130,4 +132,31 @@ class LibraryRequest(Base):
     user_id = Column(Integer, nullable=False, index=True)
     item_id = Column(Integer, nullable=False, index=True)
     kind = Column(String(8), default="dub")                          # "bonus" | "dub"
+    created_at = Column(DateTime, default=datetime.datetime.utcnow, index=True)
+
+
+class Recommendation(Base):
+    """Tavsiya (admin tayyorlagan, omborda abadiy turadigan o'zbekcha dublyaj). Havoladagi tasodifiy ID = id."""
+    __tablename__ = "recommendations"
+
+    id = Column(String(16), primary_key=True)                         # tasodifiy ID: t.me/bot?start=t_<id>
+    video_key = Column(String(64), nullable=False, index=True)        # YouTube ID
+    title = Column(String(500), default="Video")
+    duration = Column(Float, default=0.0)
+    voice_gender = Column(String(16), default="male")
+    source_url = Column(String(1000), nullable=True)
+    storage_key = Column(String(255), nullable=False)                 # ombordagi fayl: rec/<id>.mp4
+    size_bytes = Column(Integer, default=0)
+    active = Column(Boolean, default=True)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow, index=True)
+
+
+class UserRecommendation(Base):
+    """Foydalanuvchi qaysi Tavsiya tugmasini bosgani (faqat shular uning Tavsiyalar ro'yxatiga tushadi)."""
+    __tablename__ = "user_recommendations"
+    __table_args__ = (UniqueConstraint("user_id", "rec_id", name="uq_user_rec"),)
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    user_id = Column(Integer, nullable=False, index=True)
+    rec_id = Column(String(16), nullable=False, index=True)
     created_at = Column(DateTime, default=datetime.datetime.utcnow, index=True)

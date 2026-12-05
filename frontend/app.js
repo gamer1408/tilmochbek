@@ -154,7 +154,8 @@
   function showResult(d, titleOverride, idOverride) {
     $("rTitle").textContent = titleOverride || d.title || "Tayyor video";
     const v = $("rVideo"); v.src = d.video_url; v.load();
-    $("rDownload").href = d.video_url;
+    const rid = idOverride || d.job_id || d.id || jobId || "";
+    $("rDownload").href = rid ? "/d/" + rid + "/file" : d.video_url;
     $("rCopy").dataset.id = idOverride || d.job_id || d.id || jobId || "";
     const segs = d.segments || [];
     $("rSegs").innerHTML = segs.length
@@ -169,14 +170,20 @@
   async function loadHistory() {
     if (!me) return;
     const r = await api("/api/user/history"); if (!r.ok) return;
-    const h = r.data.history || [], box = $("history");
-    $("videolarim").classList.toggle("hidden", h.length === 0);
+    const h = r.data.history || [], box = $("history"), recs = r.data.recommendations || [];
+    $("videolarim").classList.toggle("hidden", h.length === 0 && recs.length === 0);
+    $("recsBox").classList.toggle("hidden", recs.length === 0);
+    $("recs").innerHTML = recs.map((it) => {
+      const date = it.opened_at ? new Date(it.opened_at).toLocaleDateString("uz-UZ") : "";
+      return `<div class="item"><div><h4>${esc(it.title || "Video")}</h4><small>${date} · ${Math.round((it.duration || 0) / 60)} daqiqa</small></div>
+        <div class="grp"><a class="btn btn-line" href="${esc(it.url)}" target="_blank" rel="noopener">Ko'rish</a><a class="btn btn-ink" href="${esc(it.download)}">Yuklab olish</a></div></div>`;
+    }).join("");
     box.innerHTML = h.map((it, i) => {
       const live = !it.expired && it.video_url;
       const date = it.created_at ? new Date(it.created_at).toLocaleDateString("uz-UZ") : "";
       return `<div class="item ${live ? "" : "off"}"><div><h4>${esc(it.video_title || "Video")}</h4>
-        <small>${date} · ${it.voice_gender === "female" ? "Madina" : "Sardor"}${live ? "" : " · muddati tugagan (24 soat)"}</small></div>
-        ${live ? `<div class="grp"><button class="btn btn-line" data-play="${i}" type="button">Ko'rish</button><button class="btn btn-line" data-copy="${esc(it.id)}" type="button">Havola</button><a class="btn btn-ink" href="${esc(it.video_url)}" download>Yuklab olish</a></div>` : ""}</div>`;
+        <small>${date} · ${it.voice_gender === "female" ? "Madina" : "Sardor"}${live ? (it.permanent ? " · doimiy saqlanadi" : "") : " · muddati tugagan (24 soat)"}</small></div>
+        ${live ? `<div class="grp"><button class="btn btn-line" data-play="${i}" type="button">Ko'rish</button><button class="btn btn-line" data-copy="${esc(it.id)}" type="button">Havola</button><a class="btn btn-ink" href="/d/${esc(it.id)}/file">Yuklab olish</a></div>` : ""}</div>`;
     }).join("");
     box._items = h;
   }

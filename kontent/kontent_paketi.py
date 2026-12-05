@@ -437,8 +437,10 @@ def render_pdf(html_text: str, pdf_path: Path) -> bool:
 
 
 # ----------------------------------------------------------------------------- matnlar
-def bot_link(vid: str, tag: str = "") -> str:
-    return f"https://t.me/{BOT_USERNAME}?start=v_{vid}" + (f"__{tag}" if tag else "")
+def bot_link(vid: str, tag: str = "", rid: str = "") -> str:
+    """rid (Tavsiya ID) bor bo'lsa t_<ID>: tugma tayyor dublyajni ochadi. Yo'q bo'lsa eski v_<YouTube ID> havola."""
+    start = f"t_{rid}" if rid else f"v_{vid}"
+    return f"https://t.me/{BOT_USERNAME}?start={start}" + (f"__{tag}" if tag else "")
 
 
 def build_reel_md(data: dict, meta: dict) -> str:
@@ -510,7 +512,7 @@ BUTTON_TEXT = "▶️ Butun darsni o'zbekcha eshit"
 
 
 def build_tg_md(data: dict, meta: dict) -> str:
-    bot = bot_link(meta["video_id"], "kanal")
+    bot = bot_link(meta["video_id"], "kanal", meta.get("tavsiya_id", ""))
     post = tg_caption(data, meta)
     sale = plain(data["sotuv_posti"]).replace("{HAVOLA_BOT}", bot)
     reply = plain(data.get("pdf_reply", ""))
@@ -592,7 +594,7 @@ def _finalize_dir(out: Path, vid: str, meta: dict, data: dict) -> Path:
         return out
 
 
-def build_pack(url: str, transcript_file: str = "", note: str = "") -> Path:
+def build_pack(url: str, transcript_file: str = "", note: str = "", dub: bool = True) -> Path:
     vid = video_id_of(url)
     out = find_pack_dir(vid) or (OUT_ROOT / vid)      # ishlash vaqtida vaqtincha shu papka; oxirida o'z nomiga o'tadi
     out.mkdir(parents=True, exist_ok=True)
@@ -602,6 +604,7 @@ def build_pack(url: str, transcript_file: str = "", note: str = "") -> Path:
     meta = {"url": clean_url, "video_id": vid, "title": info.get("title", ""), "channel": info.get("channel", ""),
             "channel_url": info.get("channel_url", ""), "license": info.get("license", ""),
             "duration": info.get("duration", 0.0)}
+    segments = None
     if transcript_file:
         text = Path(transcript_file).read_text(encoding="utf-8")
         if not re.search(r"^\[\d", text, flags=re.M):
@@ -617,6 +620,16 @@ def build_pack(url: str, transcript_file: str = "", note: str = "") -> Path:
     (out / "transkript.txt").write_text(text, encoding="utf-8")
     log("  3/4 Kontent yozilmoqda (LLM)...")
     data = generate_content(meta["title"], meta["channel"], meta["duration"], text)
+    meta["tavsiya_id"] = ""
+    if dub and os.getenv("DUBLYAJ", "1") != "0":
+        log("  Videoni o'zbekchaga dublyaj qilib, omborga saqlayman (bir necha daqiqa)...")
+        try:
+            import dublyaj
+            meta["tavsiya_id"] = dublyaj.ensure(clean_url, vid, meta, segments)
+        except Exception as e:
+            log(f"  (dublyaj bajarilmadi: {str(e)[:150]})")
+        if not meta["tavsiya_id"]:
+            log("  ESLATMA: tugma hozircha ishlamaydi. Keyin `kanalga_yubor.bat` o'zi qayta urinadi.")
     log("  4/4 Fayllar yasalmoqda...")
     (out / "reel_ssenariy.md").write_text(build_reel_md(data, meta), encoding="utf-8")
     (out / "tg_post.md").write_text(build_tg_md(data, meta), encoding="utf-8")
@@ -648,6 +661,7 @@ def main():
     ap.add_argument("--transcript", help="tayyor transkript fayli (yuklab bo'lmasa)")
     ap.add_argument("--url", dest="url2", help="--transcript bilan birga havola")
     ap.add_argument("--note", default="", help="jadvalga izoh")
+    ap.add_argument("--dublyajsiz", action="store_true", help="faqat kontent paketi (video dublyaj qilinmaydi)")
     a = ap.parse_args()
     urls = []
     if a.list:
@@ -660,7 +674,7 @@ def main():
     failed = []
     for u in urls:
         try:
-            build_pack(u, a.transcript or "", a.note)
+            build_pack(u, a.transcript or "", a.note, dub=not a.dublyajsiz)
         except Exception as e:
             failed.append((u, str(e)))
             log(f"  XATO: {str(e)[:200]}")

@@ -13,6 +13,7 @@ from backend.config import TEMP_DIR, OUTPUT_DIR, FFMPEG_PATH, GROQ_API_KEY
 from backend.db import get_db_context
 from backend.models import User, DubJob
 from backend.runtime import pipeline_semaphore
+from backend import storage
 from backend.pipeline.quota import QuotaError, check_duration_quota, deduct_job_credits
 from backend.pipeline.cache_manager import save_cached_dub
 from backend.pipeline.downloader import download_youtube_audio, download_youtube_video_stream
@@ -144,12 +145,24 @@ async def _run(job_id, source, is_youtube, voice_gender, user, progress) -> Dict
 
         elapsed = round(time.time() - started, 2)
         video_url = f"/outputs/{job_id}.mp4"
+        stored_path = str(out_file)
+        if storage.enabled():
+            # Doimiy ombor: video abadiy saqlanadi, serverdagi nusxa esa bir necha soatdan keyin tozalanadi
+            try:
+                await progress("Saqlash", 96, "Video doimiy omborga saqlanmoqda...")
+                key = f"dubs/{job_id}.mp4"
+                await asyncio.to_thread(storage.upload_file, str(out_file), key)
+                stored_path = storage.remote_path(key)
+                video_url = f"/d/{job_id}/video"
+                (OUTPUT_DIR / f"{job_id}.up").touch()
+            except Exception as e:
+                logger.warning(f"Omborga yuklab bo'lmadi, serverda 24 soat saqlanadi: {e}")
         clean_segments = public_segments(synthesized)
 
         if is_youtube:
             save_cached_dub(
                 url=source, voice_gender=voice_gender, title=title, duration=duration, thumbnail=thumbnail,
-                video_url=video_url, output_path=str(out_file), segments=clean_segments,
+                video_url=video_url, output_path=stored_path, segments=clean_segments,
             )
 
         async with get_db_context() as db:
@@ -159,7 +172,7 @@ async def _run(job_id, source, is_youtube, voice_gender, user, progress) -> Dict
                 id=job_id, user_id=user_id, youtube_url=source[:1000] if is_youtube else f"upload:{title}"[:1000],
                 video_title=title[:500], video_duration=duration, voice_gender=voice_gender,
                 status="completed", progress=100, step="Completed", video_url=video_url,
-                output_path=str(out_file), thumbnail=thumbnail[:500],
+                output_path=stored_path, thumbnail=thumbnail[:500],
                 segments_json=json.dumps(clean_segments, ensure_ascii=False),
             ))
             await db.commit()

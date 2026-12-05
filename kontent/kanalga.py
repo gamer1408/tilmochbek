@@ -26,7 +26,8 @@ except Exception:
     pass
 
 import requests
-from kontent_paketi import OUT_ROOT, bot_link, tg_caption, plain, BUTTON_TEXT
+from kontent_paketi import OUT_ROOT, bot_link, tg_caption, plain, BUTTON_TEXT, build_tg_md
+import dublyaj
 
 API = "https://api.telegram.org/bot{token}/{method}"
 SENT = ".yuborildi"
@@ -91,23 +92,25 @@ def pick(packs, arg):
     return chosen
 
 
-def lesson_ready(vid):
-    """Botda shu videoning tayyor dars versiyasi bormi? True/False, bilib bo'lmasa None."""
-    base, key = os.getenv("PUBLIC_BASE_URL", "").strip().rstrip("/"), os.getenv("ADMIN_KEY", "").strip()
-    if not base.startswith("http") or not key:
-        return None
-    try:
-        r = requests.get(f"{base}/api/admin/lesson/{vid}", headers={"X-Admin-Key": key}, timeout=12)
-        if r.status_code == 200:
-            return bool(r.json().get("exists"))
-    except Exception:
-        pass
-    return None
+def resolve_rid(pack: Path, meta: dict, data: dict, sinov: bool) -> str:
+    """Tugma uchun Tavsiya ID. Yo'q bo'lsa videoni shu zahoti dublyaj qilib omborga yuklaydi."""
+    rid = meta.get("tavsiya_id") or ""
+    if not rid:
+        ex = dublyaj.find_existing(meta["video_id"])
+        rid = ex["id"] if ex else ""
+    if not rid and not sinov:
+        print("  Bu video hali o'zbekchaga dublyaj qilinmagan. Hozir dublyaj qilaman (bir necha daqiqa)...")
+        rid = dublyaj.ensure(meta.get("url") or f"https://youtu.be/{meta['video_id']}", meta["video_id"], meta)
+    if rid and rid != meta.get("tavsiya_id"):
+        meta["tavsiya_id"] = rid
+        (pack / "meta.json").write_text(json.dumps({"meta": meta, "kontent": data}, ensure_ascii=False, indent=2), encoding="utf-8")
+        (pack / "tg_post.md").write_text(build_tg_md(data, meta), encoding="utf-8")
+    return rid
 
 
-def send_pack(pack: Path, meta: dict, data: dict, token: str, chat) -> dict:
+def send_pack(pack: Path, meta: dict, data: dict, token: str, chat, rid: str = "") -> dict:
     caption = tg_caption(data, meta)
-    kb = json.dumps({"inline_keyboard": [[{"text": BUTTON_TEXT, "url": bot_link(meta["video_id"], "kanal")}]]})
+    kb = json.dumps({"inline_keyboard": [[{"text": BUTTON_TEXT, "url": bot_link(meta["video_id"], "kanal", rid)}]]})
     cover = pack / "cover_post.png"
     if cover.exists():
         with open(cover, "rb") as f:
@@ -151,18 +154,17 @@ def main():
 
     for pack, meta, data in chosen:
         print(f"\n> {data.get('sarlavha', pack.name)}  ->  {where}")
-        ready = lesson_ready(meta["video_id"])
-        if ready is False and sys.stdin.isatty() and not a.sinov:
-            print("  DIQQAT: botda bu videoning tayyor o'zbekcha darsi hali yo'q.")
-            print("  Tugma bosilganda odam o'z limitidan ishlatib dublyaj qiladi.")
-            print(f"  Avval botga shu havolani yuborib dublyaj qiling (admin bo'lsangiz bonus darsga o'zi qo'shiladi):\n  {meta.get('url')}")
-            if input("  Baribir kanalga yuborilsinmi? (h/y): ").strip().lower() not in ("h", "ha", "y", "yes"):
-                print("  O'tkazib yuborildi.")
-                continue
-        elif ready:
-            print("  Botda tayyor dars bor: tugma darrov ishlaydi.")
+        rid = resolve_rid(pack, meta, data, a.sinov)
+        if not rid:
+            print("  DIQQAT: video dublyaj qilinmadi, tugma hozircha ishlamaydi (odam botda o'z limitidan dublyaj qiladi).")
+            if sys.stdin.isatty() and not a.sinov:
+                if input("  Baribir kanalga yuborilsinmi? (h/y): ").strip().lower() not in ("h", "ha", "y", "yes"):
+                    print("  O'tkazib yuborildi.")
+                    continue
+        else:
+            print(f"  Tayyor dublyaj bor (ID {rid}): tugma darrov videoni ochadi.")
         try:
-            send_pack(pack, meta, data, token, target)
+            send_pack(pack, meta, data, token, target, rid)
         except RuntimeError as e:
             msg = str(e)
             hint = ""

@@ -1,0 +1,243 @@
+# -*- coding: utf-8 -*-
+"""Videoni KOMPYUTERINGIZDA o'zbekchaga dublyaj qiladi, doimiy omborga yuklaydi va botga «Tavsiya» sifatida qo'shadi.
+
+Natija: tasodifiy ID (masalan k3x9a2mq) va havola  https://t.me/<bot>?start=t_<ID>
+Kanaldagi «Butun darsni o'zbekcha eshit» tugmasi shu havolaga ulanadi: odam botga kirsa, video sahifasiga tugma oladi.
+
+Ishlatish (odatda kontent_paketi.bat va kanalga_yubor.bat o'zi chaqiradi):
+    python kontent/dublyaj.py <YouTube havola> [--ovoz male|female] [--qayta]
+
+Kerak (.env): PUBLIC_BASE_URL (Railway sayti, https://...), ADMIN_KEY, GROQ_API_KEY, GEMINI_API_KEY.
+Omborni (Railway Bucket / R2) faqat Railway'ga ulaysiz: kompyuterda ombor kaliti KERAK EMAS.
+"""
+import os
+import sys
+import time
+import shutil
+import asyncio
+import subprocess
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from backend import config  # noqa: E402  (.env ni yuklaydi)
+import requests  # noqa: E402
+
+VIDEO_FORMAT = "bestvideo[ext=mp4][height<=720]+bestaudio[ext=m4a]/bestvideo[ext=mp4]/best[height<=720]/best[ext=mp4]/best"
+
+
+def log(msg: str):
+    print(msg, flush=True)
+
+
+def _base() -> str:
+    return (os.getenv("PUBLIC_BASE_URL") or "").strip().rstrip("/")
+
+
+def _headers() -> dict:
+    return {"X-Admin-Key": os.getenv("ADMIN_KEY", "").strip()}
+
+
+def configured() -> bool:
+    b = _base()
+    return b.startswith("https://") and bool(os.getenv("ADMIN_KEY", "").strip())
+
+
+def api(method: str, path: str, **kw):
+    return requests.request(method, f"{_base()}{path}", headers=_headers(), timeout=kw.pop("timeout", 60), **kw)
+
+
+def find_existing(video_key: str):
+    """Serverda shu video allaqachon Tavsiya qilinganmi? -> {'id',...} yoki None (bilib bo'lmasa None)."""
+    if not configured():
+        return None
+    try:
+        r = api("GET", "/api/admin/recommend", params={"video_key": video_key}, timeout=20)
+        if r.status_code == 200:
+            for it in r.json().get("items", []):
+                if it.get("active"):
+                    return it
+    except Exception:
+        pass
+    return None
+
+
+# ----------------------------------------------------------------------------- yuklash (video)
+def download_video(url: str, work: Path) -> str:
+    """Video oqimini yuklaydi (720p gacha). YouTube 403 bersa keyingi usulga o'tadi."""
+    import yt_dlp
+    from backend.config import YTDLP_COOKIES_FILE, FFMPEG_PATH
+    from backend.pipeline.downloader import _get_ffmpeg_dir
+    work.mkdir(parents=True, exist_ok=True)
+    attempts = [("odatiy", {}),
+                ("android_vr", {"extractor_args": {"youtube": {"player_client": ["android_vr"]}}}),
+                ("tv", {"extractor_args": {"youtube": {"player_client": ["tv"]}}})]
+    br = os.getenv("CONTENT_COOKIES_BROWSER", "").strip()
+    if br:
+        attempts.append((f"{br} cookies", {"cookiesfrombrowser": (br,)}))
+    last = None
+    for name, extra in attempts:
+        for f in work.glob("video_raw.*"):
+            f.unlink(missing_ok=True)
+        opts = {"format": VIDEO_FORMAT, "outtmpl": str(work / "video_raw.%(ext)s"), "overwrites": True, "quiet": True,
+                "no_warnings": True, "nocheckcertificate": True, "noplaylist": True,
+                "js_runtimes": {"deno": {}, "node": {}}, "remote_components": ["ejs:github"], **extra}
+        fd = _get_ffmpeg_dir()
+        if fd:
+            opts["ffmpeg_location"] = fd
+        if "cookiesfrombrowser" not in extra and YTDLP_COOKIES_FILE and os.path.exists(YTDLP_COOKIES_FILE):
+            opts["cookiefile"] = YTDLP_COOKIES_FILE
+        if os.getenv("YTDLP_PROXY"):
+            opts["proxy"] = os.getenv("YTDLP_PROXY")
+        try:
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                ydl.download([url])
+            raw = next(work.glob("video_raw.*"))
+            out = work / "video.mp4"
+            res = subprocess.run([FFMPEG_PATH, "-y", "-i", str(raw), "-c:v", "copy", "-c:a", "aac", str(out)],
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            if res.returncode != 0 or not out.exists():
+                subprocess.run([FFMPEG_PATH, "-y", "-i", str(raw), "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", str(out)],
+                               check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            raw.unlink(missing_ok=True)
+            return str(out)
+        except Exception as e:
+            last = e
+            log(f"    ({name} usuli o'xshamadi: {str(e)[:90]})")
+    raise RuntimeError(f"YouTube video yuklanmadi: {last}")
+
+
+# ----------------------------------------------------------------------------- dublyaj
+def dub_video(url: str, segments: list, work: Path, gender: str) -> str:
+    from backend.pipeline.translator import translate_segments
+    from backend.pipeline.synthesizer import synthesize_uzbek_speech
+    from backend.pipeline.video_processor import process_dubbed_video
+    work.mkdir(parents=True, exist_ok=True)
+    log("  [dublyaj 1/4] O'zbekchaga tarjima qilinmoqda...")
+    translated = translate_segments(segments, "uz")
+    wanted = sum(1 for t in translated if (t.get("text") or "").strip())
+    spoken = sum(1 for t in translated if (t.get("tts_text") or "").strip())
+    free_n = sum(1 for t in translated if t.get("mt_free"))
+    if wanted and (spoken / wanted < 0.8 or free_n / wanted > float(os.getenv("FREE_TRANSLATOR_MAX_SHARE", "0.25"))):
+        raise RuntimeError("Tarjima sifati past (Gemini/Groq kalitlari ishlamayapti yoki limit tugagan). Birozdan keyin qayta urining.")
+    log("  [dublyaj 2/4] O'zbekcha ovoz sintezlanmoqda...")
+    synthesized = asyncio.run(synthesize_uzbek_speech(translated, work, gender))
+    log("  [dublyaj 3/4] Video yuklanmoqda...")
+    video = download_video(url, work)
+    log("  [dublyaj 4/4] Ovoz va video birlashtirilmoqda...")
+    out = work / "dublyaj.mp4"
+    process_dubbed_video(video, synthesized, str(out), 0.08, 2.2, work)
+    if not out.exists() or out.stat().st_size < 10_000:
+        raise RuntimeError("Dublyaj fayli yasalmadi.")
+    return str(out)
+
+
+# ----------------------------------------------------------------------------- ombor
+class _Prog:
+    """requests uchun fayl o'rovchi: Content-Length ni to'g'ri beradi va foizni ko'rsatadi."""
+    def __init__(self, path: str):
+        self.f = open(path, "rb")
+        self.total = os.path.getsize(path)
+        self.done = 0
+        self._last = -1
+
+    def __len__(self):
+        return self.total
+
+    def read(self, n=-1):
+        chunk = self.f.read(n)
+        self.done += len(chunk)
+        pct = int(self.done * 100 / max(1, self.total))
+        if pct != self._last and pct % 10 == 0:
+            self._last = pct
+            print(f"    yuklanmoqda: {pct}%", flush=True)
+        return chunk
+
+    def close(self):
+        self.f.close()
+
+
+def upload(path: str, upload_url: str):
+    last = None
+    for attempt in range(1, 4):
+        body = _Prog(path)
+        try:
+            r = requests.put(upload_url, data=body, headers={"Content-Type": "video/mp4"}, timeout=(30, 3600))
+            if r.status_code in (200, 201, 204):
+                return
+            last = f"HTTP {r.status_code} {r.text[:200]}"
+        except Exception as e:
+            last = str(e)[:200]
+        finally:
+            body.close()
+        log(f"    yuklash {attempt}-urinish bajarilmadi: {last}")
+        time.sleep(3)
+    raise RuntimeError(f"Omborga yuklab bo'lmadi: {last}")
+
+
+# ----------------------------------------------------------------------------- asosiy
+def ensure(url: str, vid: str, meta: dict, segments=None, work: Path = None, gender: str = "", force: bool = False) -> str:
+    """Tavsiya ID sini qaytaradi (yo'q bo'lsa: dublyaj + yuklash + ro'yxatga olish). Xato bo'lsa '' va sababini yozadi."""
+    if not configured():
+        log("  DIQQAT: .env da PUBLIC_BASE_URL (https://...) yoki ADMIN_KEY yo'q: dublyaj qilib bo'lmaydi.")
+        return ""
+    if not force:
+        ex = find_existing(vid)
+        if ex:
+            log(f"  Bu video avval tayyorlangan: {ex['id']}")
+            return ex["id"]
+    gender = gender or os.getenv("TAVSIYA_OVOZ", "male")
+    work = Path(work) if work else (ROOT / "storage" / "temp" / f"tavsiya_{vid}")
+    work.mkdir(parents=True, exist_ok=True)
+    try:
+        r = api("POST", "/api/admin/recommend/presign")
+        if r.status_code == 403:
+            log("  XATO: ADMIN_KEY Railway'dagi bilan bir xil emas (.env ni tekshiring).")
+            return ""
+        if r.status_code == 503:
+            log("  XATO: Railway'da ombor (S3) hali sozlanmagan. S3_* o'zgaruvchilarini qo'shing (README ga qarang).")
+            return ""
+        r.raise_for_status()
+        pre = r.json()
+        if not segments:
+            from kontent_paketi import transcribe_url
+            log("  Nutq matnga aylantirilmoqda (Whisper)...")
+            segments = transcribe_url(url, work / "audio")
+        out = dub_video(url, segments, work / "dub", gender)
+        log(f"  Omborga yuklanmoqda ({os.path.getsize(out) / 1e6:.0f} MB)...")
+        upload(out, pre["upload_url"])
+        duration = float(meta.get("duration") or (segments[-1].get("end") if segments else 0) or 0)
+        reg = api("POST", "/api/admin/recommend", json={
+            "id": pre["id"], "video_key": vid, "title": meta.get("title") or "Video", "duration": duration,
+            "voice_gender": gender, "source_url": url})
+        if reg.status_code != 200:
+            raise RuntimeError(f"Ro'yxatga olinmadi: {reg.status_code} {reg.text[:200]}")
+        log(f"  TAYYOR: Tavsiya ID = {pre['id']}")
+        return pre["id"]
+    except Exception as e:
+        log(f"  Dublyaj/yuklash bajarilmadi: {str(e)[:300]}")
+        return ""
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def main():
+    import argparse
+    from kontent_paketi import video_id_of, fetch_info, bot_link, BOT_USERNAME
+    ap = argparse.ArgumentParser()
+    ap.add_argument("url")
+    ap.add_argument("--ovoz", default="", choices=["", "male", "female"])
+    ap.add_argument("--qayta", action="store_true", help="avval tayyor bo'lsa ham qaytadan dublyaj qiladi")
+    a = ap.parse_args()
+    vid = video_id_of(a.url)
+    info = fetch_info(a.url)
+    rid = ensure(f"https://youtu.be/{vid}", vid, info, gender=a.ovoz, force=a.qayta)
+    if rid:
+        print("\nHavola:", bot_link(vid, "kanal", rid))
+    else:
+        raise SystemExit(1)
+
+
+if __name__ == "__main__":
+    main()

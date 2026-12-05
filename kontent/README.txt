@@ -15,11 +15,14 @@ KANALGA BIR TUGMADA:  kanalga_yubor.bat   (paketlar ro'yxati chiqadi, raqamini y
    Avval:  kanalga_yubor.bat --sinov  (faqat o'zingizga yuboradi, kanalga emas).
    .env ga:  POST_CHANNEL_ID=@kanal_nomi  (yoki -100...)  va botni o'sha kanalga admin qiling.
 
-BONUS DARS QO'SHISH (admin; kanal admini ham bo'ladi). Ochiq/yopiq/litsenziya yo'q: qo'shilgani darrov bonusda.
-   1) Eng oson: botda videoni dublyaj qiling. U bonus darslarga AVTOMATIK qo'shiladi.
-   2) Tayyor video bor bo'lsa:  /libadd  -> bot so'raydi: YouTube havolasi + tayyor video (tartibi farqsiz).
-      Yoki bir qadamda: videoni yuboring, izohiga  /libadd <youtube_havola>
-   3) O'chirish/yoqish: botda "Bonus" tugmasi (adminga har dars yonida "o'chirish" ko'rinadi) yoki /lib.
-   Foydalanuvchilar: "Bonus" tugmasi yoki /top; olgan darslari: Videolarim > Bonus darslarim.
-   Bonus darslar tarjima limitidan ayirilmaydi. Kanal tugmasi (start=v_<id>) shu videoni darrov beradi.
-   Eski bonusda ko'rinmay qolgan o'z dublyajlaringiz uchun:  /libtuzat
+TAVSIYA VIDEO (kanaldagi «Butun darsni o'zbekcha eshit» tugmasi)
+   kontent_paketi.bat video havolasini olgach, videoni O'ZINGIZNING kompyuteringizda o'zbekchaga dublyaj qiladi
+   (1-3 daqiqa), omborga yuklaydi va tasodifiy ID beradi. Shu ID tugma havolasiga (t.me/bot?start=t_<ID>) yoziladi.
+   Odam tugmani bossa: bot "▶️ Videoni ko'rish" tugmasi bilan javob beradi -> sayt sahifasida ko'radi/yuklab oladi.
+   Faqat tugmani bosganlarning «Tavsiyalar» (/tavsiya) va saytdagi tarixiga tushadi. Video omborda ABADIY turadi.
+   Dublyajsiz faqat paket kerak bo'lsa:  kontent_paketi.bat <havola> --dublyajsiz
+   Paket bor, lekin dublyaj yo'q bo'lsa:  kanalga_yubor.bat o'zi dublyaj qiladi (yoki: python kontent\dublyaj.py <havola>).
+   Qayta dublyaj:  python kontent\dublyaj.py <havola> --qayta     Ovoz:  --ovoz female
+   Kerak: .env da PUBLIC_BASE_URL (https://...), ADMIN_KEY, GROQ_API_KEY, GEMINI_API_KEY.
+   Ombor (Railway Bucket) faqat Railway'ga ulanadi; kompyuterda ombor kaliti kerak emas.
+   Tavsiyani yashirish:  POST /api/admin/recommend/<ID>/active?on=0  (X-Admin-Key bilan).

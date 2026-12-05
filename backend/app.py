@@ -14,7 +14,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException, Request, Depends, Header
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import FileResponse, StreamingResponse, JSONResponse, PlainTextResponse, HTMLResponse
+from fastapi.responses import FileResponse, StreamingResponse, JSONResponse, PlainTextResponse, HTMLResponse, RedirectResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, desc, func
@@ -23,7 +23,8 @@ from backend.config import (
     BASE_DIR, OUTPUT_DIR, GOOGLE_CLIENT_ID, TELEGRAM_BOT_USERNAME, PUBLIC_BASE_URL, ALLOWED_ORIGINS,
     ADMIN_KEY, DEMO_LOGIN_ENABLED, PAYMENT_INFO, SUPPORT_CONTACT, FILE_TTL_HOURS,
 )
-from backend.models import User, DubJob
+from backend.models import User, DubJob, Recommendation, UserRecommendation
+from backend import storage
 from backend.db import init_db, get_db, get_db_context
 from backend.auth import (
     create_access_token, verify_google_id_token, get_current_user_optional, get_current_user_required,
@@ -176,7 +177,7 @@ async def get_plans():
 
 @app.get("/robots.txt", response_class=PlainTextResponse)
 async def robots():
-    return f"User-agent: *\nAllow: /\nDisallow: /api/\nDisallow: /outputs/\nDisallow: /d/\nSitemap: {PUBLIC_BASE_URL}/sitemap.xml\n"
+    return f"User-agent: *\nAllow: /\nDisallow: /api/\nDisallow: /outputs/\nDisallow: /d/\nDisallow: /v/\nSitemap: {PUBLIC_BASE_URL}/sitemap.xml\n"
 
 
 @app.get("/sitemap.xml")
@@ -258,11 +259,18 @@ async def get_telegram_link(user: User = Depends(get_current_user_required), db:
 async def get_user_history(user: Optional[User] = Depends(get_current_user_optional), db: AsyncSession = Depends(get_db)):
     """History of the signed-in user only (guests get an empty list: other users' videos are private)."""
     if not user:
-        return {"history": []}
+        return {"history": [], "recommendations": []}
     stmt = (select(DubJob).where(DubJob.user_id == user.id, DubJob.status == "completed")
             .order_by(desc(DubJob.created_at)).limit(50))
     rows = (await db.execute(stmt)).scalars().all()
-    return {"history": [j.to_dict() for j in rows]}
+    rec_stmt = (select(Recommendation, UserRecommendation.created_at)
+                .join(UserRecommendation, UserRecommendation.rec_id == Recommendation.id)
+                .where(UserRecommendation.user_id == user.id, Recommendation.active == True)  # noqa: E712
+                .order_by(desc(UserRecommendation.created_at)).limit(50))
+    recs = [{"id": r.id, "title": r.title, "duration": round(r.duration or 0.0, 1), "opened_at": at.isoformat() if at else None,
+             "url": f"/v/{r.id}", "download": f"/v/{r.id}/file"}
+            for r, at in (await db.execute(rec_stmt)).all()]
+    return {"history": [j.to_dict() for j in rows], "recommendations": recs}
 
 
 # --- DUBBING ---
@@ -297,16 +305,17 @@ async def start_dubbing(
             raise HTTPException(status_code=402, detail=str(e))
         job_id = uuid.uuid4().hex
         segments = cached.get("segments", [])
+        cached_url = f"/d/{job_id}/video" if storage.is_remote(cached.get("output_path")) else cached.get("video_url")
         jobs[job_id] = {
             "job_id": job_id, "user_id": user_id, "status": "completed", "progress": 100, "step": "Completed",
             "title": cached.get("title", "Dubbed Video"), "duration": cached.get("duration", 0),
-            "thumbnail": cached.get("thumbnail", ""), "video_url": cached.get("video_url"), "segments": segments,
+            "thumbnail": cached.get("thumbnail", ""), "video_url": cached_url, "segments": segments,
             "cached": True, "message": "Natija tayyor (avval dublyaj qilingan)!", "_ts": time.time(),
         }
         db.add(DubJob(
             id=job_id, user_id=user_id, youtube_url=url, video_title=cached.get("title", "YouTube Video"),
             video_duration=cached.get("duration", 0), voice_gender=voice_gender, status="completed", progress=100,
-            step="Completed", video_url=cached.get("video_url"), output_path=cached.get("output_path"),
+            step="Completed", video_url=cached_url, output_path=cached.get("output_path"),
             thumbnail=cached.get("thumbnail"), segments_json=json.dumps(segments, ensure_ascii=False),
         ))
         await db.commit()
@@ -336,11 +345,12 @@ async def get_progress(job_id: str, sse: bool = False, request: Request = None):
                     segments = json.loads(db_job.segments_json)
                 except Exception:
                     pass
-            expired = bool(db_job.output_path) and not os.path.exists(db_job.output_path)
+            remote = storage.is_remote(db_job.output_path)
+            expired = bool(db_job.output_path) and not remote and not os.path.exists(db_job.output_path)
             return JSONResponse({
                 "job_id": db_job.id, "status": "expired" if (db_job.status == "completed" and expired) else db_job.status,
                 "progress": db_job.progress, "step": db_job.step, "title": db_job.video_title,
-                "duration": db_job.video_duration, "video_url": None if expired else db_job.video_url,
+                "duration": db_job.video_duration, "video_url": None if expired else (f"/d/{db_job.id}/video" if remote else db_job.video_url),
                 "thumbnail": db_job.thumbnail, "segments": segments, "error": db_job.error,
                 "message": "Fayl muddati tugagan (24 soatdan keyin o'chiriladi). Qayta dublyaj qiling." if expired else None,
             })
@@ -414,14 +424,16 @@ async def admin_stats(db: AsyncSession = Depends(get_db)):
 
 
 async def _live_job(job_id: str, db: AsyncSession):
-    """(job, path) yoki (None, None): muddati o'tgan/yo'q bo'lsa."""
+    """(job, mahalliy_yol, ombor_kaliti). Video yo'q yoki muddati o'tgan bo'lsa (None, None, None)."""
     if not re.fullmatch(r"[\w\-]{8,64}", job_id):
-        return None, None
+        return None, None, None
     job = (await db.execute(select(DubJob).where(DubJob.id == job_id, DubJob.status == "completed"))).scalar_one_or_none()
-    path = Path(job.output_path) if job and job.output_path else None
-    if not job or not path or not path.exists():
-        return None, None
-    return job, path
+    if not job or not job.output_path:
+        return None, None, None
+    if storage.is_remote(job.output_path):
+        return (job, None, storage.key_of(job.output_path)) if storage.enabled() else (None, None, None)
+    path = Path(job.output_path)
+    return (job, path, None) if path.exists() else (None, None, None)
 
 
 _PAGE_CSS = (
@@ -450,50 +462,178 @@ def _page(title: str, body: str, status: int = 200) -> HTMLResponse:
     return HTMLResponse(html_doc, status_code=status, headers={"Cache-Control": "no-store"})
 
 
-@app.get("/d/{job_id}")
-async def watch_dub(job_id: str, db: AsyncSession = Depends(get_db)):
-    """Tayyor videoni brauzerda darrov ko'rish sahifasi (telefon ham): player + yuklab olish. Havola FILE_TTL_HOURS soat amal qiladi."""
-    job, path = await _live_job(job_id, db)
-    if not job:
-        return _page("Havola muddati tugagan",
-                     "<h1>Havola muddati tugagan</h1><p>Tayyor videolar "
-                     f"{int(FILE_TTL_HOURS)} soat saqlanadi. Videoni qayta olish uchun "
-                     f"<a href='https://t.me/{TELEGRAM_BOT_USERNAME}' style='color:#EF4B38'>@{TELEGRAM_BOT_USERNAME}</a> "
-                     "botiga YouTube havolasini yuboring.</p>", 410)
-    left = max(0.0, FILE_TTL_HOURS * 3600 - (time.time() - path.stat().st_mtime))
-    h, m = int(left // 3600), int(left % 3600 // 60)
-    title = html.escape(job.video_title or "Video")
+def _watch_page(title: str, src: str, dl: str, note: str) -> HTMLResponse:
     body = (
-        f"<h1>{title}</h1>"
-        f"<video controls playsinline preload=metadata src='/d/{job_id}/video#t=0.001'></video>"
+        f"<h1>{html.escape(title)}</h1>"
+        f"<video controls playsinline preload=metadata src='{html.escape(src, quote=True)}'></video>"
         "<div class=r>"
-        f"<a class='t k' href='/d/{job_id}/file' download>Yuklab olish</a>"
+        f"<a class='t k' href='{html.escape(dl, quote=True)}' download>Yuklab olish</a>"
         "<button class='t' id=sh type=button style='display:none'>Ulashish</button>"
         f"<a class='t e' href='https://t.me/{TELEGRAM_BOT_USERNAME}' target=_blank rel=noopener>Botga qaytish</a></div>"
-        f"<p class=n>Bu havola yana {h} soat {m} daqiqa ishlaydi, keyin video o'chiriladi.</p>"
+        f"<p class=n>{note}</p>"
         "<script>var b=document.getElementById('sh');if(navigator.share){b.style.display='';"
         "b.onclick=function(){navigator.share({title:document.title,url:location.href}).catch(function(){})}}</script>")
-    return _page(f"{job.video_title or 'Video'} | Tilmochbek", body)
+    return _page(f"{title} | Tilmochbek", body)
+
+
+def _gone_page() -> HTMLResponse:
+    return _page("Video topilmadi",
+                 "<h1>Video topilmadi</h1><p>Havola eskirgan yoki video o'chirilgan. YouTube havolasini "
+                 f"<a href='https://t.me/{TELEGRAM_BOT_USERNAME}' style='color:#EF4B38'>@{TELEGRAM_BOT_USERNAME}</a> "
+                 "botiga yuborsangiz, o'zbekcha dublyaj qilib beradi.</p>", 410)
+
+
+def _safe_filename(title: str) -> str:
+    safe = re.sub(r"[^\w .,'()\-]", "", title or "video", flags=re.UNICODE).strip()[:80] or "video"
+    return f"{safe} (Tilmochbek).mp4"
+
+
+@app.get("/d/{job_id}")
+async def watch_dub(job_id: str, db: AsyncSession = Depends(get_db)):
+    """Tayyor videoni brauzerda darrov ko'rish sahifasi (telefon ham): player + yuklab olish."""
+    job, path, key = await _live_job(job_id, db)
+    if not job:
+        return _gone_page()
+    title = job.video_title or "Video"
+    if key:
+        return _watch_page(title, await asyncio.to_thread(storage.presign_get, key), f"/d/{job_id}/file",
+                           "Bu video hisobingizda doimiy saqlanadi: istalgan vaqt shu havola yoki bot orqali qayta ochasiz.")
+    left = max(0.0, FILE_TTL_HOURS * 3600 - (time.time() - path.stat().st_mtime))
+    h, m = int(left // 3600), int(left % 3600 // 60)
+    return _watch_page(title, f"/d/{job_id}/video#t=0.001", f"/d/{job_id}/file",
+                       f"Bu havola yana {h} soat {m} daqiqa ishlaydi, keyin video o'chiriladi.")
 
 
 @app.get("/d/{job_id}/video")
 async def stream_dub(job_id: str, db: AsyncSession = Depends(get_db)):
-    """Player uchun oqim (Range qo'llab-quvvatlanadi: iPhone va seek uchun shart)."""
-    job, path = await _live_job(job_id, db)
+    """Player uchun oqim (Range qo'llab-quvvatlanadi: iPhone va seek uchun shart). Ombordagi video to'g'ridan-to'g'ri ombordan beriladi."""
+    job, path, key = await _live_job(job_id, db)
     if not job:
         raise HTTPException(status_code=404, detail="Topilmadi")
+    if key:
+        return RedirectResponse(await asyncio.to_thread(storage.presign_get, key), status_code=302, headers={"Cache-Control": "no-store"})
     return FileResponse(path, media_type="video/mp4", headers={"Cache-Control": "private, max-age=600"})
 
 
 @app.get("/d/{job_id}/file")
 async def download_dub(job_id: str, db: AsyncSession = Depends(get_db)):
     """Faylni video nomi bilan yuklab berish."""
-    job, path = await _live_job(job_id, db)
+    job, path, key = await _live_job(job_id, db)
     if not job:
         raise HTTPException(status_code=404, detail="Topilmadi")
-    safe = re.sub(r"[^\w .,'()\-]", "", job.video_title or "video", flags=re.UNICODE).strip()[:80] or "video"
-    return FileResponse(path, media_type="video/mp4", filename=f"{safe} (Tilmochbek).mp4",
-                        headers={"Cache-Control": "private, max-age=600"})
+    name = _safe_filename(job.video_title)
+    if key:
+        return RedirectResponse(await asyncio.to_thread(storage.presign_get, key, name), status_code=302, headers={"Cache-Control": "no-store"})
+    return FileResponse(path, media_type="video/mp4", filename=name, headers={"Cache-Control": "private, max-age=600"})
+
+
+# --- TAVSIYALAR (admin tayyorlagan, omborda abadiy turadigan videolar) ---
+
+_REC_RE = re.compile(r"[a-z0-9]{6,16}")
+
+
+async def _live_rec(rid: str, db: AsyncSession):
+    if not _REC_RE.fullmatch(rid or "") or not storage.enabled():
+        return None
+    rec = await db.get(Recommendation, rid)
+    return rec if rec and rec.active else None
+
+
+@app.get("/v/{rid}")
+async def watch_rec(rid: str, db: AsyncSession = Depends(get_db)):
+    rec = await _live_rec(rid, db)
+    if not rec:
+        return _gone_page()
+    return _watch_page(rec.title or "Video", await asyncio.to_thread(storage.presign_get, rec.storage_key), f"/v/{rid}/file",
+                       "Tilmochbek tavsiyasi: o'zbekcha dublyaj. Video doimiy saqlanadi, istalgan vaqt qayta ochishingiz mumkin.")
+
+
+@app.get("/v/{rid}/video")
+async def stream_rec(rid: str, db: AsyncSession = Depends(get_db)):
+    rec = await _live_rec(rid, db)
+    if not rec:
+        raise HTTPException(status_code=404, detail="Topilmadi")
+    return RedirectResponse(await asyncio.to_thread(storage.presign_get, rec.storage_key), status_code=302, headers={"Cache-Control": "no-store"})
+
+
+@app.get("/v/{rid}/file")
+async def download_rec(rid: str, db: AsyncSession = Depends(get_db)):
+    rec = await _live_rec(rid, db)
+    if not rec:
+        raise HTTPException(status_code=404, detail="Topilmadi")
+    url = await asyncio.to_thread(storage.presign_get, rec.storage_key, _safe_filename(rec.title))
+    return RedirectResponse(url, status_code=302, headers={"Cache-Control": "no-store"})
+
+
+class RecCreateRequest(BaseModel):
+    id: str
+    video_key: str
+    title: str = "Video"
+    duration: float = 0.0
+    voice_gender: str = "male"
+    source_url: str = ""
+
+
+def _rec_info(rec: Recommendation) -> Dict[str, Any]:
+    return {"id": rec.id, "video_key": rec.video_key, "title": rec.title, "duration": rec.duration, "active": bool(rec.active),
+            "bot_link": f"https://t.me/{TELEGRAM_BOT_USERNAME}?start=t_{rec.id}", "watch": f"{PUBLIC_BASE_URL}/v/{rec.id}"}
+
+
+@app.post("/api/admin/recommend/presign", dependencies=[Depends(require_admin)])
+async def admin_rec_presign(db: AsyncSession = Depends(get_db)):
+    """1-qadam: tasodifiy ID va omborga to'g'ridan-to'g'ri yuklash uchun vaqtinchalik havola."""
+    if not storage.enabled():
+        raise HTTPException(status_code=503, detail="Ombor (S3) sozlanmagan: Railway Variables'ga S3_* qiymatlarini kiriting.")
+    import secrets, string
+    alphabet = string.ascii_lowercase + string.digits
+    for _ in range(10):
+        rid = "".join(secrets.choice(alphabet) for _ in range(8))
+        if not await db.get(Recommendation, rid):
+            break
+    key = f"rec/{rid}.mp4"
+    return {"id": rid, "key": key, "upload_url": await asyncio.to_thread(storage.presign_put, key), "content_type": "video/mp4"}
+
+
+@app.post("/api/admin/recommend", dependencies=[Depends(require_admin)])
+async def admin_rec_create(req: RecCreateRequest, db: AsyncSession = Depends(get_db)):
+    """2-qadam: yuklangan videoni Tavsiya sifatida ro'yxatga olish."""
+    if not _REC_RE.fullmatch(req.id) or not re.fullmatch(r"[\w\-]{6,40}", req.video_key):
+        raise HTTPException(status_code=400, detail="ID noto'g'ri.")
+    key = f"rec/{req.id}.mp4"
+    size = await asyncio.to_thread(storage.size, key)
+    if size < 10_000:
+        raise HTTPException(status_code=400, detail="Video omborda topilmadi (yuklash tugamagan).")
+    rec = await db.get(Recommendation, req.id)
+    if not rec:
+        rec = Recommendation(id=req.id, video_key=req.video_key, storage_key=key)
+        db.add(rec)
+    rec.title = (req.title or "Video")[:500]
+    rec.duration = req.duration
+    rec.voice_gender = req.voice_gender if req.voice_gender in ("male", "female") else "male"
+    rec.source_url = (req.source_url or "")[:1000]
+    rec.size_bytes = size
+    rec.active = True
+    await db.commit()
+    return {"ok": True, **_rec_info(rec)}
+
+
+@app.get("/api/admin/recommend", dependencies=[Depends(require_admin)])
+async def admin_rec_list(video_key: str = "", db: AsyncSession = Depends(get_db)):
+    stmt = select(Recommendation).order_by(desc(Recommendation.created_at)).limit(100)
+    if video_key:
+        stmt = select(Recommendation).where(Recommendation.video_key == video_key).order_by(desc(Recommendation.created_at))
+    rows = (await db.execute(stmt)).scalars().all()
+    return {"items": [_rec_info(r) for r in rows]}
+
+
+@app.post("/api/admin/recommend/{rid}/active", dependencies=[Depends(require_admin)])
+async def admin_rec_active(rid: str, on: int = 1, db: AsyncSession = Depends(get_db)):
+    rec = await db.get(Recommendation, rid)
+    if not rec:
+        raise HTTPException(status_code=404, detail="Topilmadi")
+    rec.active = bool(on)
+    await db.commit()
+    return {"ok": True, **_rec_info(rec)}
 
 
 # --- STATIC ---

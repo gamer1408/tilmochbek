@@ -65,6 +65,22 @@ def cleanup_storage_once(ttl_hours: float = FILE_TTL_HOURS) -> Dict[str, int]:
                 pass
     except Exception as e:
         logger.warning(f"Output cleanup error: {e}")
+    # Omborga yuklab bo'lingan videolarning serverdagi nusxasi: LOCAL_KEEP_HOURS dan keyin o'chiriladi
+    try:
+        keep_s = float(os.getenv("LOCAL_KEEP_HOURS", "2")) * 3600
+        for mark in OUTPUT_DIR.glob("*.up"):
+            mp4 = mark.with_suffix(".mp4")
+            try:
+                base = mp4.stat().st_mtime if mp4.exists() else mark.stat().st_mtime
+                if not mp4.exists() or now - base > keep_s:
+                    if mp4.exists():
+                        mp4.unlink()
+                        removed_out += 1
+                    mark.unlink()
+            except OSError:
+                pass
+    except Exception as e:
+        logger.warning(f"Uploaded-copy cleanup error: {e}")
     # Disk to'lib ketmasligi uchun: outputs hajmi chegaradan oshsa, eng eskilaridan boshlab o'chiriladi
     try:
         limit = float(os.getenv("MAX_OUTPUT_MB", "3000")) * 1024 * 1024

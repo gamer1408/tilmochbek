@@ -53,7 +53,12 @@ def get_cached_dub(url: str, voice_gender: str = "male") -> Optional[Dict[str, A
             row = cursor.fetchone()
             if row:
                 output_path = row["output_path"]
-                if os.path.exists(output_path) and os.path.getsize(output_path) > 1000:
+                from backend import storage
+                if storage.is_remote(output_path):
+                    alive = storage.enabled()      # omborda abadiy turadi
+                else:
+                    alive = os.path.exists(output_path) and os.path.getsize(output_path) > 1000
+                if alive:
                     segments = []
                     if row["segments_json"]:
                         try:
