@@ -8,6 +8,7 @@ from typing import List, Dict, Any
 from concurrent.futures import ThreadPoolExecutor
 from deep_translator import GoogleTranslator
 from backend.config import GEMINI_API_KEY, GEMINI_MODEL, GROQ_API_KEY, OPENROUTER_API_KEY, OPENROUTER_MODEL
+from backend import usage
 
 logger = logging.getLogger(__name__)
 
@@ -142,6 +143,28 @@ class AwaitableList(list):
         return _async_self().__await__()
 
 
+def _out_cap(payload) -> int:
+    """Javob uzunligi chegarasi: faqat 'cheksiz yozib ketish'dan himoya. Odatiy javobdan ancha katta, shuning uchun sifatga ta'sir qilmaydi."""
+    chars = sum(int(p.get("max_chars", 60)) for p in payload)
+    return int(max(1024, chars / 1.5 + 40 * len(payload) + 1000))
+
+
+def _thinking_config(types, model_name: str):
+    """Tarjima uchun 'o'ylash' (thinking) kerak emas: u chiqish narxida pulga sanaladi. O'chirib qo'yamiz.
+    GEMINI_THINKING=on qo'yilsa, Google'ning standart holati qaytadi."""
+    if os.getenv("GEMINI_THINKING", "off").lower() == "on":
+        return None
+    try:
+        m = model_name.lower()
+        if "2.5" in m and "pro" not in m:
+            return types.ThinkingConfig(thinking_budget=0)
+        if m.startswith("gemini-3") or "latest" in m:
+            return types.ThinkingConfig(thinking_level="minimal")
+    except Exception as e:
+        logger.debug(f"thinking config unsupported by SDK: {e}")
+    return None
+
+
 def translate_full_batch_with_gemini(segments: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """
     Single-Call Batch Subtitle Translation via Google Gemini API:
@@ -158,15 +181,8 @@ def translate_full_batch_with_gemini(segments: List[Dict[str, Any]]) -> List[Dic
     payload = _make_payload(segments)
     user_prompt = f"Translate the following consecutive sentences of one video to Uzbek according to the rules:\n{json.dumps(payload, ensure_ascii=False)}"
 
-    candidate_models = [
-        GEMINI_MODEL,
-        "gemini-2.5-flash",
-        "gemini-3.6-flash",
-        "gemini-3.5-flash",
-        "gemini-flash-latest",
-        "gemini-2.5-flash-lite",
-        "gemini-3.7-flash"
-    ]
+    # Faqat arzon Flash modellar: qimmat 3.x Flash'larga o'z-o'zidan o'tib ketib, hisobni oshirib yubormaslik uchun.
+    candidate_models = [GEMINI_MODEL, "gemini-2.5-flash", "gemini-flash-latest"]
     # Deduplicate while preserving order
     candidate_models = list(dict.fromkeys([m for m in candidate_models if m]))
 
@@ -176,17 +192,21 @@ def translate_full_batch_with_gemini(segments: List[Dict[str, Any]]) -> List[Dic
         try:
             logger.info(f"Translating {len(segments)} segments via Gemini API ({model_name})...")
             
-            config = types.GenerateContentConfig(
-                system_instruction=SYSTEM_PROMPT,
-                temperature=0.1,
-                response_mime_type="application/json"
-            )
-
-            response = client.models.generate_content(
-                model=model_name,
-                contents=user_prompt,
-                config=config
-            )
+            base = dict(system_instruction=SYSTEM_PROMPT, temperature=0.1,
+                        response_mime_type="application/json", max_output_tokens=_out_cap(payload))
+            tc = _thinking_config(types, model_name)
+            try:
+                response = client.models.generate_content(
+                    model=model_name, contents=user_prompt,
+                    config=types.GenerateContentConfig(**base, **({"thinking_config": tc} if tc else {})))
+            except Exception as ce:
+                if tc is not None and any(k in str(ce) for k in ("thinking", "INVALID_ARGUMENT", "400")):
+                    logger.warning(f"Gemini thinking sozlamasi qabul qilinmadi ({model_name}); sozlamasiz qayta urinamiz")
+                    response = client.models.generate_content(
+                        model=model_name, contents=user_prompt, config=types.GenerateContentConfig(**base))
+                else:
+                    raise
+            usage.log_usage("gemini", model_name, response, segments=len(segments))
 
             raw_content = response.text or ""
             parsed_items = _parse_translation_items(raw_content)
@@ -241,6 +261,7 @@ def translate_full_batch_with_gemma(segments: List[Dict[str, Any]]) -> List[Dict
               "Return ONLY the JSON array.\n" + json.dumps(payload, ensure_ascii=False))
     response = client.models.generate_content(model=os.getenv("GEMMA_MODEL", "gemma-3-27b-it"), contents=prompt,
                                               config=types.GenerateContentConfig(temperature=0.1))
+    usage.log_usage("gemma", os.getenv("GEMMA_MODEL", "gemma-3-27b-it"), response, segments=len(segments))
     parsed = _parse_translation_items(response.text or "")
     if not parsed:
         raise ValueError(f"Gemma javobi o'qilmadi: {(response.text or '')[:120]}")
@@ -518,6 +539,42 @@ def _repair_translations(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return items
 
 
+def _cache_key(sentences) -> str:
+    import hashlib
+    raw = "\n".join(f"{s.get('start',0):.2f}|{s.get('end',0):.2f}|{s.get('text','')}" for s in sentences)
+    return hashlib.sha1(raw.encode("utf-8")).hexdigest()
+
+
+def _cache_path(sentences):
+    from backend.config import STORAGE_DIR
+    d = os.path.join(str(STORAGE_DIR), "tr_cache")
+    os.makedirs(d, exist_ok=True)
+    return os.path.join(d, _cache_key(sentences) + ".json")
+
+
+def _cache_load(sentences):
+    """Bir xil videoning bir xil gaplari uchun tarjima qayta to'lanmasin (ikkinchi ovoz, qayta urinish, TTS xatosidan keyin)."""
+    try:
+        p = _cache_path(sentences)
+        if not os.path.exists(p):
+            return None
+        data = json.load(open(p, encoding="utf-8"))
+        if not isinstance(data, list) or len(data) != len(sentences) or not all((d or "").strip() for d in data):
+            return None
+        return [{**seg, "translated_text": data[i]} for i, seg in enumerate(sentences)]
+    except Exception:
+        return None
+
+
+def _cache_save(sentences, items):
+    try:
+        texts = [it.get("translated_text", "") for it in items]
+        if len(texts) == len(sentences) and all((t or "").strip() for t in texts):  # faqat to'liq tarjima saqlanadi
+            json.dump(texts, open(_cache_path(sentences), "w", encoding="utf-8"), ensure_ascii=False)
+    except Exception as e:
+        logger.debug(f"translation cache save failed: {e}")
+
+
 def translate_segments(segments: List[Dict[str, Any]], target_lang: str = "uz") -> List[Dict[str, Any]]:
     """Merge fragments into sentences -> translate (LLM chain) -> repair English leftovers -> TTS-ready text."""
     if not segments:
@@ -527,8 +584,14 @@ def translate_segments(segments: List[Dict[str, Any]], target_lang: str = "uz") 
     from backend.pipeline.sentences import merge_into_sentences
     from backend.pipeline.tts_text import prepare_tts_text
     sentences = merge_into_sentences(segments) or segments
-    items = list(_translate_chain(sentences, "uz"))
-    items = _repair_translations(items)
+    cached = _cache_load(sentences)
+    if cached is not None:
+        logger.info(f"Tarjima keshdan olindi ({len(cached)} gap): LLM'ga bo'sh so'rov yuborilmadi.")
+        items = cached
+    else:
+        items = list(_translate_chain(sentences, "uz"))
+        items = _repair_translations(items)
+        _cache_save(sentences, items)
     for it in items:
         it["translated_text"] = post_process_uzbek_text(it.get("translated_text", ""))
         it["tts_text"] = prepare_tts_text(it["translated_text"])

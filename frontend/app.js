@@ -378,7 +378,7 @@ async function loadUserHistory() {
 
                     <div class="flex items-center gap-3 text-[11px] font-mono-tech text-zinc-400">
                         <span class="flex items-center gap-1">
-                            <i data-lucide="clock" class="w-3 h-3 text-[#D4FF00]"></i>
+                            <i data-lucide="clock" class="w-3 h-3 text-[#EF4B38]"></i>
                             <span>${item.video_duration}s</span>
                         </span>
                         <span class="text-zinc-600">//</span>
@@ -391,7 +391,7 @@ async function loadUserHistory() {
                     <button
                         data-url="${escapeHtml(item.video_url)}" data-title="${escapeHtml(item.video_title)}"
                         onclick="playHistoryVideo(this.dataset.url, this.dataset.title)"
-                        class="flex-1 py-2 px-3 editorial-outline-btn flex items-center justify-center gap-1.5 hover:bg-[#D4FF00] hover:text-black hover:border-[#D4FF00] transition-all"
+                        class="flex-1 py-2 px-3 editorial-outline-btn flex items-center justify-center gap-1.5 hover:bg-[#EF4B38] hover:text-black hover:border-[#EF4B38] transition-all"
                     >
                         <i data-lucide="play" class="w-3 h-3"></i>
                         <span>[ IJRO ETISH ]</span>
@@ -614,7 +614,7 @@ function showCompletedResult(data) {
         segmentsContainer.innerHTML = segments.map((seg, i) => `
             <div class="segment-card p-3 space-y-1.5 border border-white/10">
                 <div class="flex items-center justify-between text-[11px] text-zinc-400 font-mono-tech">
-                    <span class="text-[#D4FF00] font-bold">SEG_${String(i+1).padStart(2, '0')} // [${Number(seg.start) || 0}s ➔ ${Number(seg.end) || 0}s]</span>
+                    <span class="text-[#EF4B38] font-bold">SEG_${String(i+1).padStart(2, '0')} // [${Number(seg.start) || 0}s ➔ ${Number(seg.end) || 0}s]</span>
                     <span class="text-zinc-500">${seg.speech_duration ? seg.speech_duration + 's' : ''}</span>
                 </div>
                 <div class="text-white font-medium text-xs leading-relaxed">${escapeHtml(seg.translated_text || seg.text)}</div>
@@ -648,7 +648,7 @@ function copyVideoLink() {
     navigator.clipboard.writeText(fullUrl).then(() => {
         const btn = document.getElementById("copyLinkBtn");
         const origHtml = btn.innerHTML;
-        btn.innerHTML = `<i data-lucide="check" class="w-3.5 h-3.5 text-[#D4FF00]"></i><span>[ NUSXALANDI! ]</span>`;
+        btn.innerHTML = `<i data-lucide="check" class="w-3.5 h-3.5 text-[#EF4B38]"></i><span>[ NUSXALANDI! ]</span>`;
         if (window.lucide) lucide.createIcons();
         setTimeout(() => {
             btn.innerHTML = origHtml;

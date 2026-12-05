@@ -273,20 +273,20 @@ def build_pdf_html(data: dict, meta: dict) -> str:
 *{{box-sizing:border-box}}
 body{{margin:0;font-family:'MS','Montserrat','Segoe UI',Arial,sans-serif;color:#15151A;font-size:11.5pt;line-height:1.5}}
 .head{{background:#15151A;color:#fff;padding:34px 44px 28px}}
-.logo{{height:34px}} .logo-t{{font-weight:800;font-size:18pt;color:#D4FF00}}
+.logo{{height:34px}} .logo-t{{font-weight:800;font-size:18pt;color:#EF4B38}}
 .head h1{{margin:18px 0 8px;font-size:22pt;line-height:1.2;font-weight:800}}
-.head p{{margin:0;color:#D4FF00;font-weight:500}}
+.head p{{margin:0;color:#EF4B38;font-weight:500}}
 .wrap{{padding:26px 44px 30px}}
 .who{{color:#52525B;font-size:10pt;margin-bottom:16px}}
 h2{{font-size:13pt;margin:22px 0 10px;font-weight:800}}
 .idea{{display:flex;gap:14px;margin:0 0 14px;page-break-inside:avoid}}
-.n{{flex:0 0 30px;height:30px;border-radius:50%;background:#D4FF00;color:#15151A;font-weight:800;text-align:center;line-height:30px}}
+.n{{flex:0 0 30px;height:30px;border-radius:50%;background:#EF4B38;color:#15151A;font-weight:800;text-align:center;line-height:30px}}
 .t{{font-weight:700}} .b{{margin:2px 0 4px}}
 .ts{{font-size:9.5pt;color:#3B3BFF;text-decoration:none}}
 ol{{padding-left:20px}} li{{margin:0 0 6px}}
-.src{{margin-top:22px;border:1px solid #E4E4E7;border-left:5px solid #D4FF00;padding:12px 16px;font-size:9.5pt;color:#3F3F46;page-break-inside:avoid}}
+.src{{margin-top:22px;border:1px solid #E4E4E7;border-left:5px solid #EF4B38;padding:12px 16px;font-size:9.5pt;color:#3F3F46;page-break-inside:avoid}}
 .cta{{margin-top:16px;background:#15151A;color:#fff;padding:14px 18px;border-radius:10px;font-weight:700}}
-.cta span{{color:#D4FF00}}
+.cta span{{color:#EF4B38}}
 </style></head><body>
 <div class="head">{logo_html}<h1>{esc(data['sarlavha'])}</h1><p>{esc(data['bir_jumla'])}</p></div>
 <div class="wrap">

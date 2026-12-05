@@ -1,6 +1,6 @@
 /* ==========================================================================
    TILMOCHBEK.UZ — AUTHENTIK EDITORIAL ART DESIGN SYSTEM
-   Modern High-Fashion Brutalism | Technical Grid Indexing | Graphite Matte & Acid Lime
+   Modern High-Fashion Brutalism | Technical Grid Indexing | Graphite Matte & Signal Red
    ========================================================================== */
 
 @import url('https://cdn.jsdelivr.net/npm/tailwindcss@2.2.19/dist/tailwind.min.css');
@@ -17,10 +17,10 @@
     --border-strong: rgba(255, 255, 255, 0.18);
     --border-grid: rgba(255, 255, 255, 0.035);
     
-    --accent-lime: #D4FF00;
-    --accent-lime-hover: #E2FF33;
-    --accent-lime-muted: rgba(212, 255, 0, 0.12);
-    --accent-lime-glow: rgba(212, 255, 0, 0.25);
+    --accent-lime: #EF4B38;
+    --accent-lime-hover: #FF6A58;
+    --accent-lime-muted: rgba(239, 75, 56, 0.12);
+    --accent-lime-glow: rgba(239, 75, 56, 0.25);
     
     --text-white: #FFFFFF;
     --text-muted: #71717A;
@@ -174,7 +174,7 @@ body {
     background: var(--accent-lime);
     font-weight: 700;
     border-color: var(--accent-lime);
-    box-shadow: 0 0 16px rgba(212, 255, 0, 0.3);
+    box-shadow: 0 0 16px rgba(239, 75, 56, 0.3);
 }
 
 .editorial-outline-btn {
@@ -206,7 +206,7 @@ body {
 
 .editorial-input-wrapper:focus-within {
     border-color: var(--accent-lime);
-    box-shadow: 0 0 0 1px var(--accent-lime), 0 0 24px rgba(212, 255, 0, 0.15);
+    box-shadow: 0 0 0 1px var(--accent-lime), 0 0 24px rgba(239, 75, 56, 0.15);
 }
 
 .editorial-input {
@@ -278,7 +278,7 @@ body {
 .editorial-voice-card.active {
     border-color: var(--accent-lime) !important;
     background: #17181F !important;
-    box-shadow: 0 0 0 1px var(--accent-lime), 0 8px 30px rgba(212, 255, 0, 0.12);
+    box-shadow: 0 0 0 1px var(--accent-lime), 0 8px 30px rgba(239, 75, 56, 0.12);
 }
 
 .editorial-voice-card.active .voice-index-tag {
@@ -327,7 +327,7 @@ body {
 }
 
 /* ==========================================================================
-   PRIMARY ACTION CTA (ACID LIME BRUTALIST)
+   PRIMARY ACTION CTA (SIGNAL RED BRUTALIST)
    ========================================================================== */
 
 .editorial-cta-btn {
@@ -342,18 +342,18 @@ body {
     cursor: pointer;
     position: relative;
     transition: all 0.15s cubic-bezier(0.16, 1, 0.3, 1);
-    box-shadow: 0 6px 0px rgba(212, 255, 0, 0.35);
+    box-shadow: 0 6px 0px rgba(239, 75, 56, 0.35);
 }
 
 .editorial-cta-btn:hover:not(:disabled) {
     background: var(--accent-lime-hover);
     transform: translateY(-2px);
-    box-shadow: 0 8px 0px rgba(212, 255, 0, 0.45);
+    box-shadow: 0 8px 0px rgba(239, 75, 56, 0.45);
 }
 
 .editorial-cta-btn:active:not(:disabled) {
     transform: translateY(2px);
-    box-shadow: 0 2px 0px rgba(212, 255, 0, 0.35);
+    box-shadow: 0 2px 0px rgba(239, 75, 56, 0.35);
 }
 
 .editorial-cta-btn:disabled {
@@ -379,7 +379,7 @@ body {
     background: var(--accent-lime);
     height: 100%;
     transition: width 0.4s cubic-bezier(0.16, 1, 0.3, 1);
-    box-shadow: 0 0 12px rgba(212, 255, 0, 0.5);
+    box-shadow: 0 0 12px rgba(239, 75, 56, 0.5);
 }
 
 .pipeline-step-node {
@@ -393,10 +393,10 @@ body {
 }
 
 .pipeline-step-node.active {
-    background: rgba(212, 255, 0, 0.08);
+    background: rgba(239, 75, 56, 0.08);
     border-color: var(--accent-lime);
     color: var(--accent-lime);
-    box-shadow: 0 0 16px rgba(212, 255, 0, 0.2);
+    box-shadow: 0 0 16px rgba(239, 75, 56, 0.2);
     font-weight: 700;
 }
 

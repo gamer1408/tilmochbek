@@ -518,6 +518,24 @@ async def handle_library_callback(query: types.CallbackQuery):
         await query.message.answer("Bu video hozir mavjud emas. Havolasini yuborsangiz, yangidan tayyorlab beraman.")
 
 
+async def handle_xarajat_command(message: types.Message):
+    """Admin: /xarajat [kun] - LLM token sarfi va taxminiy narxi."""
+    if message.from_user.id not in ADMIN_TELEGRAM_IDS:
+        return
+    from backend import usage
+    parts = (message.text or "").split()
+    days = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 1
+    r = usage.summary(days)
+    g = r["by_service"].get("gemini", {"calls": 0, "in": 0, "out": 0, "think": 0})
+    gm = r["by_service"].get("gemma", {"calls": 0, "in": 0, "out": 0, "think": 0})
+    await message.answer(
+        f"<b>LLM sarfi: oxirgi {days} kun</b>\n"
+        f"Gemini: {g['calls']} so'rov · kirish {g['in']:,} · chiqish {g['out']:,} · o'ylash {g['think']:,}\n"
+        f"Gemma: {gm['calls']} so'rov · kirish {gm['in']:,} · chiqish {gm['out']:,}\n"
+        f"Taxminiy Gemini narxi: ${r['usd']} (~{r['uzs']:,} so'm)\n"
+        f"<i>Aniq summa: AI Studio → Dashboard → Usage.</i>", parse_mode=ParseMode.HTML)
+
+
 async def handle_lib_command(message: types.Message):
     """Admin: kutubxona ro'yxati."""
     if message.from_user.id not in ADMIN_TELEGRAM_IDS:
@@ -578,6 +596,7 @@ def setup_handlers(d: Dispatcher):
     d.message.register(handle_id_command, Command("id"))
     d.message.register(handle_top_command, Command("top"))
     d.message.register(handle_lib_command, Command("lib"))
+    d.message.register(handle_xarajat_command, Command("xarajat"))
     d.message.register(handle_libset_command, Command("libset"))
     d.callback_query.register(handle_library_callback, F.data.startswith("lib:"))
     d.message.register(handle_libadd, F.video, F.caption.startswith("/libadd"))
