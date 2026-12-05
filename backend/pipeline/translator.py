@@ -8,7 +8,7 @@ from typing import List, Dict, Any
 from concurrent.futures import ThreadPoolExecutor
 from deep_translator import GoogleTranslator
 from backend.config import GEMINI_API_KEY, GEMINI_MODEL, GROQ_API_KEY, OPENROUTER_API_KEY, OPENROUTER_MODEL
-from backend import usage
+from backend import usage, gemini_models
 
 logger = logging.getLogger(__name__)
 
@@ -166,10 +166,7 @@ def _thinking_config(types, model_name: str):
 
 
 def translate_full_batch_with_gemini(segments: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """
-    Single-Call Batch Subtitle Translation via Google Gemini API:
-    Uses gemini-2.5-flash / flash models for sub-2-second, zero-downtime Uzbek translation.
-    """
+    """Bitta so'rovda butun paketni Gemini bilan tarjima qiladi. Model nomi eskirgan bo'lsa (404), kalitga ochiq modelni o'zi topadi."""
     if not GEMINI_API_KEY:
         raise ValueError("GEMINI_API_KEY is not set.")
 
@@ -177,76 +174,68 @@ def translate_full_batch_with_gemini(segments: List[Dict[str, Any]]) -> List[Dic
     from google.genai import types
 
     client = genai.Client(api_key=GEMINI_API_KEY)
-
     payload = _make_payload(segments)
     user_prompt = f"Translate the following consecutive sentences of one video to Uzbek according to the rules:\n{json.dumps(payload, ensure_ascii=False)}"
 
-    # Faqat arzon Flash modellar: qimmat 3.x Flash'larga o'z-o'zidan o'tib ketib, hisobni oshirib yubormaslik uchun.
-    candidate_models = [GEMINI_MODEL, "gemini-2.5-flash", "gemini-flash-latest"]
-    # Deduplicate while preserving order
-    candidate_models = list(dict.fromkeys([m for m in candidate_models if m]))
-
     last_error = None
-
-    for model_name in candidate_models:
-        try:
-            logger.info(f"Translating {len(segments)} segments via Gemini API ({model_name})...")
-            
-            base = dict(system_instruction=SYSTEM_PROMPT, temperature=0.1,
-                        response_mime_type="application/json", max_output_tokens=_out_cap(payload))
-            tc = _thinking_config(types, model_name)
-            try:
-                response = client.models.generate_content(
-                    model=model_name, contents=user_prompt,
-                    config=types.GenerateContentConfig(**base, **({"thinking_config": tc} if tc else {})))
-            except Exception as ce:
-                if tc is not None and any(k in str(ce) for k in ("thinking", "INVALID_ARGUMENT", "400")):
-                    logger.warning(f"Gemini thinking sozlamasi qabul qilinmadi ({model_name}); sozlamasiz qayta urinamiz")
-                    response = client.models.generate_content(
-                        model=model_name, contents=user_prompt, config=types.GenerateContentConfig(**base))
-                else:
-                    raise
-            usage.log_usage("gemini", model_name, response, segments=len(segments))
-
-            raw_content = response.text or ""
-            parsed_items = _parse_translation_items(raw_content)
-
-            if not parsed_items:
-                raise ValueError(f"Failed to parse JSON translations from Gemini ({model_name}): {raw_content[:150]}")
-
-            trans_map = {}
-            for item in parsed_items:
-                if isinstance(item, dict) and "id" in item:
-                    trans_map[item["id"]] = post_process_uzbek_text(item.get("translated_text", ""))
-
-            result = []
-            for idx, seg in enumerate(segments):
-                seg_id = seg.get("id", idx)
-                translated = trans_map.get(seg_id, "")
-                if not translated:
-                    translated = ""  # repaired later by the per-segment fallback
-                result.append({
-                    **seg,
-                    "translated_text": translated
-                })
-
-            logger.info(f"Gemini single-batch translation succeeded ({len(result)} segments via {model_name}).")
-            return result
-
-        except Exception as e:
-            last_error = e
-            err_str = str(e)
-            # If 403 permission denied on the key itself, abort Gemini immediately to not waste time
-            if "403" in err_str or "PERMISSION_DENIED" in err_str or "denied access" in err_str:
-                logger.warning(f"Gemini API permission denied: {e}. Switching immediately to Tier 2 fallback.")
-                break
-            # If 404 / deprecated model, try next candidate model immediately
-            if "404" in err_str or "NOT_FOUND" in err_str or "no longer available" in err_str:
-                logger.warning(f"Gemini model {model_name} unavailable: {e}. Trying next candidate...")
+    tried = set()
+    for stage in range(2):  # 1: sozlangan/tavsiya modellar, 2: kalit ochiq modellar ro'yxatidan
+        models = gemini_models.candidates(client, GEMINI_MODEL) if stage == 0 else \
+            [m for m in gemini_models.discover(client) if m not in gemini_models._dead][:2]
+        for model_name in models:
+            if model_name in tried:
                 continue
-            logger.warning(f"Gemini ({model_name}) error: {e}")
-
+            tried.add(model_name)
+            try:
+                return _gemini_call(client, types, model_name, segments, payload, user_prompt)
+            except Exception as e:
+                last_error = e
+                err_str = str(e)
+                if "403" in err_str or "PERMISSION_DENIED" in err_str or "denied access" in err_str:
+                    logger.warning(f"Gemini API permission denied: {e}. Switching immediately to Tier 2 fallback.")
+                    raise ConnectionError(f"Gemini translation failed: {e}")
+                if gemini_models.is_missing(e):
+                    gemini_models.mark_dead(model_name)
+                    logger.warning(f"Gemini model {model_name} unavailable: {err_str[:120]}. Trying next...")
+                    continue
+                logger.warning(f"Gemini ({model_name}) error: {e}")
+        if stage == 0 and not (last_error is not None and gemini_models.is_missing(last_error)):
+            break
     raise ConnectionError(f"Gemini translation failed: {last_error}")
+
+
+def _gemini_call(client, types, model_name, segments, payload, user_prompt):
+    logger.info(f"Translating {len(segments)} segments via Gemini API ({model_name})...")
+    base = dict(system_instruction=SYSTEM_PROMPT, temperature=0.1,
+                response_mime_type="application/json", max_output_tokens=_out_cap(payload))
+    tc = _thinking_config(types, model_name)
+    try:
+        response = client.models.generate_content(
+            model=model_name, contents=user_prompt,
+            config=types.GenerateContentConfig(**base, **({"thinking_config": tc} if tc else {})))
+    except Exception as ce:
+        if tc is not None and not gemini_models.is_missing(ce) and any(k in str(ce) for k in ("thinking", "INVALID_ARGUMENT", "400")):
+            logger.warning(f"Gemini thinking sozlamasi qabul qilinmadi ({model_name}); sozlamasiz qayta urinamiz")
+            response = client.models.generate_content(
+                model=model_name, contents=user_prompt, config=types.GenerateContentConfig(**base))
+        else:
+            raise
+    usage.log_usage("gemini", model_name, response, segments=len(segments))
+
+    raw_content = response.text or ""
+    parsed_items = _parse_translation_items(raw_content)
+    if not parsed_items:
+        raise ValueError(f"Failed to parse JSON translations from Gemini ({model_name}): {raw_content[:150]}")
+
+    trans_map = {}
+    for item in parsed_items:
+        if isinstance(item, dict) and "id" in item:
+            trans_map[item["id"]] = post_process_uzbek_text(item.get("translated_text", ""))
+    result = []
+    for idx, seg in enumerate(segments):
+        result.append({**seg, "translated_text": trans_map.get(seg.get("id", idx), "") or ""})
+    logger.info(f"Gemini single-batch translation succeeded ({len(result)} segments via {model_name}).")
+    return result
 
 
 def translate_full_batch_with_gemma(segments: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -486,7 +475,7 @@ def _translate_chain(segments: List[Dict[str, Any]], target_lang: str = "uz") ->
                      "gemma": (GEMINI_API_KEY, translate_full_batch_with_gemma),
                      "groq": (GROQ_API_KEY, translate_full_batch_with_groq),
                      "openrouter": (OPENROUTER_API_KEY, translate_full_batch_with_openrouter)}
-            order = [x.strip() for x in os.getenv("TRANSLATE_ORDER", "gemini,gemma,groq,openrouter").split(",")]
+            order = [x.strip() for x in os.getenv("TRANSLATE_ORDER", "gemini,groq,openrouter").split(",")]
             tiers = [(n, avail[n][1]) for n in order if n in avail and avail[n][0]]
             for round_no in range(2):  # 2-aylanishda limit tiklanishini kutamiz
                 for name, fn in tiers:

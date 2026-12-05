@@ -98,12 +98,55 @@ def fetch_info(url: str) -> dict:
         return {}
 
 
+def _download_audio(url: str, work: Path) -> dict:
+    """Audio'ni ketma-ket bir necha usulda yuklaydi: YouTube 403 bersa keyingi usulga o'tadi.
+    1) odatiy (deno+node), 2) android_vr mijozi, 3) tv mijozi, 4) brauzer cookies (CONTENT_COOKIES_BROWSER=chrome/edge/firefox)."""
+    import yt_dlp
+    from backend.config import YTDLP_COOKIES_FILE
+    from backend.pipeline.downloader import _get_ffmpeg_dir
+    import subprocess, shutil
+    from backend.config import FFMPEG_PATH
+    work.mkdir(parents=True, exist_ok=True)
+    attempts = [
+        ("odatiy", {}),
+        ("android_vr", {"extractor_args": {"youtube": {"player_client": ["android_vr"]}}}),
+        ("tv", {"extractor_args": {"youtube": {"player_client": ["tv"]}}}),
+    ]
+    br = os.getenv("CONTENT_COOKIES_BROWSER", "").strip()
+    if br:
+        attempts.append((f"{br} cookies", {"cookiesfrombrowser": (br,)}))
+    last = None
+    for name, extra in attempts:
+        for f in work.glob("raw_audio.*"):
+            f.unlink(missing_ok=True)
+        opts = {"format": "bestaudio[ext=m4a]/bestaudio/best/worst", "outtmpl": str(work / "raw_audio.%(ext)s"),
+                "overwrites": True, "quiet": True, "no_warnings": True, "nocheckcertificate": True, "noplaylist": True,
+                "js_runtimes": {"deno": {}, "node": {}}, "remote_components": ["ejs:github"], **extra}
+        fd = _get_ffmpeg_dir()
+        if fd:
+            opts["ffmpeg_location"] = fd
+        if "cookiesfrombrowser" not in extra and YTDLP_COOKIES_FILE and os.path.exists(YTDLP_COOKIES_FILE):
+            opts["cookiefile"] = YTDLP_COOKIES_FILE
+        try:
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                info = ydl.extract_info(url, download=True)
+            raw = next(work.glob("raw_audio.*"))
+            out = work / "audio.mp3"
+            subprocess.run([FFMPEG_PATH, "-y", "-i", str(raw), "-ar", "16000", "-ac", "1", "-b:a", "64k", str(out)],
+                           check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            raw.unlink(missing_ok=True)
+            return {"audio_path": str(out), "title": info.get("title", ""), "duration": float(info.get("duration") or 0)}
+        except Exception as e:
+            last = e
+            log(f"  ({name} usuli o'xshamadi: {str(e)[:90]})")
+    raise RuntimeError(f"YouTube audio yuklanmadi: {last}")
+
+
 def transcribe_url(url: str, work: Path) -> list:
     from backend.config import GROQ_API_KEY
-    from backend.pipeline.downloader import _direct_download_youtube_audio
     from backend.pipeline.transcriber import transcribe_audio
     log("  1/4 Audio yuklanmoqda...")
-    audio = _direct_download_youtube_audio(url, work)
+    audio = _download_audio(url, work)
     log("  2/4 Matnga aylantirilmoqda (Whisper)...")
     segments = list(transcribe_audio(audio["audio_path"], GROQ_API_KEY))
     if not segments:
@@ -186,21 +229,38 @@ def _validate(d: dict) -> dict:
 
 
 def call_llm(prompt: str) -> str:
-    """Tartib: Gemma 3 27B (limiti katta) -> Gemini Flash -> Groq. CONTENT_LLM_ORDER bilan o'zgartiriladi."""
+    """Tartib: Gemini -> Groq (CONTENT_LLM_ORDER bilan o'zgartiriladi). Gemini modeli 404 bersa, kalitga ochiq model topiladi."""
     from backend.config import GEMINI_API_KEY, GEMINI_MODEL, GROQ_API_KEY
-    order = [x.strip() for x in os.getenv("CONTENT_LLM_ORDER", "gemma,gemini,groq").split(",") if x.strip()]
+    from backend import gemini_models, usage
+    order = [x.strip() for x in os.getenv("CONTENT_LLM_ORDER", "gemini,groq").split(",") if x.strip()]
     last = None
     for name in order:
         try:
             if name in ("gemma", "gemini") and GEMINI_API_KEY:
                 from google import genai
                 from google.genai import types
+                from backend.pipeline.translator import _thinking_config
                 client = genai.Client(api_key=GEMINI_API_KEY)
-                model = os.getenv("GEMMA_MODEL", "gemma-3-27b-it") if name == "gemma" else GEMINI_MODEL
-                cfg = types.GenerateContentConfig(temperature=0.4)
-                resp = client.models.generate_content(model=model, contents=prompt, config=cfg)
-                if resp.text:
-                    return resp.text
+                if name == "gemma":
+                    models = [os.getenv("GEMMA_MODEL", "")] if os.getenv("GEMMA_MODEL") else []
+                else:
+                    models = gemini_models.candidates(client, GEMINI_MODEL)
+                    models += [m for m in gemini_models.discover(client) if m not in models and m not in gemini_models._dead][:2]
+                for model in models:
+                    try:
+                        tc = _thinking_config(types, model) if name == "gemini" else None
+                        cfg = types.GenerateContentConfig(temperature=0.4, response_mime_type="application/json",
+                                                          **({"thinking_config": tc} if tc else {}))
+                        resp = client.models.generate_content(model=model, contents=prompt, config=cfg)
+                        usage.log_usage(name, model, resp)
+                        log(f"  (model: {model})")
+                        if resp.text:
+                            return resp.text
+                    except Exception as e:
+                        last = e
+                        if gemini_models.is_missing(e):
+                            gemini_models.mark_dead(model)
+                        log(f"  ({model} ishlamadi: {str(e)[:100]})")
             elif name == "groq" and GROQ_API_KEY:
                 import groq
                 client = groq.Groq(api_key=GROQ_API_KEY, timeout=90.0)
