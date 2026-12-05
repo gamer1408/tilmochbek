@@ -188,17 +188,22 @@ FAQAT JSON qaytar (boshqa matn, izoh, ``` belgilarsiz). Sxema:
    "izoh": "Instagram izohi (<=350 belgi), oxirida CTA",
    "heshteglar": ["#...", "#..."]                                                                      // 6 dan 8 gacha
  },
- "tg_post": "Telegram post, TOZA MATN (hech qanday HTML/markdown belgisi, <b>, ** yo'q). Qoidalar pastda.",
+ "tg_post": "Telegram post, TOZA MATN, havolasiz, 450-650 belgi. Qoidalar pastda.",
  "pdf_reply": "PDF fayl ostiga qisqa matn, 1-2 gap + 1 emoji, PDF nima berishini aytadi",
  "cover": {"sarlavha": "cover rasmdagi katta yozuv: <=9 so'z, qiziqtiruvchi, savol yoki raqamli va'da (masalan: Zoom'siz 1,3 million dollar ishlash mumkinmi?)", "urgu": "sarlavhadagi qizil ajratiladigan 1-3 so'z (sarlavhada aynan shunday yozilgan bo'lsin)", "teg": "<=40 belgi, masalan: YouTube'da bor, o'zbekchada yo'q"},
  "sotuv_posti": "shu videoga bog'liq yumshoq sotuv posti, TOZA MATN, 350-500 belgi, oxirida {HAVOLA_BOT}"
 }
 
 TG POST QOIDALARI (tg_post maydoni):
-- Toza matn: <b>, <a>, **, # kabi belgilar BO'LMASIN. Havolalar oddiy to'liq URL ko'rinishida, har biri alohida qatorda.
-- Tuzilma (bo'sh qator bilan ajratilgan qisqa bloklar): 1) 1-qator hook: savol yoki hayratlanarli raqam, bitta emoji. 2) 2-3 qisqa gapda nima uchun qiziq (hikoya, qarama-qarshilik). 3) "Qanday?" va 3 ta g'oya: har biri raqam-emoji (1️⃣ 2️⃣ 3️⃣) + qisqa sarlavha + 1-2 gap. 4) kliffxenger: videoning qiziq joyi vaqti bilan, javobini ochma. 5) pastda uch qator: 📄 PDF haqida, ▶️ {HAVOLA_ASL}, 🎧 {HAVOLA_BOT}.
-- Qisqa va uzun gaplarni almashtir; o'qiganda "yana o'qigim keladi" degan ritm bo'lsin. Jami 700-1000 belgi.
-- Emoji me'yorida: butun postda 6-9 tadan ko'p emas. Bo'rttirma va yolg'on va'da yo'q: sarlavha videoning ichida haqiqatan bor narsani aytsin.
+- Toza matn: <b>, <a>, **, # belgilari BO'LMASIN. Hech qanday havola (URL) yozma: tugma va PDF alohida beriladi.
+- Maqsad: o'quvchi postning o'zidan FOYDA olsin (videoning eng qimmatli fikri), keyin videoning butunini ko'rgisi kelsin. Gap cho'zilmasin.
+- Tuzilma, bo'sh qator bilan ajratilgan 4 ta qisqa blok:
+  1) Hook: 1 qator (savol yoki hayratlanarli raqam), oxirida bitta emoji.
+  2) Qiymat: 1-2 gap. Videodagi eng foydali fikr yoki natija, o'z so'zing bilan, aniq raqam/misol bilan.
+  3) Uch g'oya: har biri BITTA qator: raqam-emoji (1️⃣ 2️⃣ 3️⃣) + 12 so'zdan oshmagan gap.
+  4) Kliffxenger: 1 gap, videoning qiziq joyi vaqti bilan (javobini ochma). Oxirgi qator aynan: "📄 Qisqa xulosa PDFda, pastda."
+- Ritm: qisqa va uzun gaplar almashsin (3-6 so'z, keyin 12-18 so'z). Jami 450-650 belgi (1024 dan KAM bo'lishi shart).
+- Emoji me'yorida: butun postda 5-7 tadan ko'p emas. Bo'rttirma va yolg'on va'da yo'q.
 
 Video sarlavhasi: __TITLE__
 Kanal: __CHANNEL__
@@ -466,30 +471,45 @@ def plain(t: str) -> str:
     return re.sub(r"\n{3,}", "\n\n", t).strip()
 
 
+def tg_caption(data: dict, meta: dict) -> str:
+    """Kanalga qo'yiladigan toza post matni: havolalarsiz (havola tugmada), 1024 belgidan oshmaydi."""
+    post = plain(data["tg_post"]).replace("{HAVOLA_ASL}", "").replace("{HAVOLA_BOT}", "")
+    post = re.sub(r"https?://\S+", "", post)
+    lines = [ln.rstrip() for ln in post.splitlines()]
+    lines = [ln for ln in lines if not re.fullmatch(r"[\W_]{0,4}(YouTube|Asl video|Bot)?[:\s]*", ln or "x") or not ln]
+    post = re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
+    if "PDF" not in post:
+        post += "\n\n📄 Qisqa xulosa PDFda, pastda."
+    return post[:1024]
+
+
+BUTTON_TEXT = "▶️ Butun darsni o'zbekcha eshit"
+
+
 def build_tg_md(data: dict, meta: dict) -> str:
-    asl, bot = meta["url"], bot_link(meta["video_id"], "kanal")
-    post = plain(data["tg_post"]).replace("{HAVOLA_ASL}", asl).replace("{HAVOLA_BOT}", bot)
+    bot = bot_link(meta["video_id"], "kanal")
+    post = tg_caption(data, meta)
     sale = plain(data["sotuv_posti"]).replace("{HAVOLA_BOT}", bot)
     reply = plain(data.get("pdf_reply", ""))
     line = "-" * 34
     return f"""TELEGRAM POST: {data['sarlavha']}
 
-1-QADAM. Rasm: cover_post.png faylini kanalga joylang
-(post matni shu rasmning tagiga qo'yiladi).
+TEZ YO'L: kanalga_yubor.bat  (rasm + shu matn + tugma + PDF ni o'zi kanalga joylaydi)
 
-2-QADAM. Post matni (butunini nusxa qilib rasm tagiga qo'ying)
+QO'LDA:
+1) cover_post.png ni kanalga qo'ying, matnni rasm tagiga tashlang:
 {line}
 {post}
 {line}
 
-3-QADAM. Postga javob (reply) sifatida xulosa.pdf ni yuboring, ostiga yozing:
+2) Tugma (kanal botlari orqali qo'shiladi): "{BUTTON_TEXT}"  ->  {bot}
+
+3) Postga javob (reply) qilib xulosa.pdf ni yuboring, ostiga:
 {line}
 {reply}
 {line}
 
-4-QADAM. Tugma (kanal postiga qo'shiladigan): "▶️ O'zbekcha eshit" -> {bot}
-
-SOTUV POSTI (har 4-5 foydali postdan keyin bitta, rasmsiz yoki logotip bilan)
+SOTUV POSTI (har 4-5 foydali postdan keyin bitta)
 {line}
 {sale}
 {line}

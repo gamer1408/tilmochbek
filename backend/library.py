@@ -137,3 +137,37 @@ async def new_public_items(db: AsyncSession, limit: int = 8) -> List[LibraryItem
         .order_by(LibraryItem.id.desc()).limit(limit)
     )).scalars().all()
     return list(rows)
+
+
+async def public_item_for(db: AsyncSession, url: str) -> Optional[LibraryItem]:
+    """Kanaldagi «O'zbekcha eshit» tugmasi uchun: shu videoning admin ochgan (ommaviy) darsi, erkak ovozi birinchi."""
+    rows = (await db.execute(
+        select(LibraryItem).where(LibraryItem.video_key == video_key(url), LibraryItem.tg_file_id.isnot(None),
+                                  LibraryItem.license.in_(LIBRARY_PUBLIC_LICENSES))
+        .order_by(LibraryItem.voice_gender.desc()))).scalars().all()   # "male" > "female"
+    return rows[0] if rows else None
+
+
+async def has_request(db: AsyncSession, user_id: int, item_id: int, kind: Optional[str] = None) -> bool:
+    q = select(func.count(LibraryRequest.id)).where(LibraryRequest.user_id == user_id, LibraryRequest.item_id == item_id)
+    if kind:
+        q = q.where(LibraryRequest.kind == kind)
+    return int((await db.execute(q)).scalar() or 0) > 0
+
+
+async def received_items(db: AsyncSession, user_id: int, limit: int = 15) -> List[LibraryItem]:
+    """Foydalanuvchi olgan bonus darslar (takrorsiz, eng oxirgisi birinchi). Tarix ichidagi alohida bo'lim uchun."""
+    rows = (await db.execute(
+        select(LibraryRequest.item_id).where(LibraryRequest.user_id == user_id, LibraryRequest.kind == "bonus")
+        .order_by(LibraryRequest.created_at.desc()).limit(200))).scalars().all()
+    ids, seen = [], set()
+    for i in rows:
+        if i not in seen:
+            seen.add(i)
+            ids.append(i)
+        if len(ids) >= limit:
+            break
+    if not ids:
+        return []
+    items = {it.id: it for it in (await db.execute(select(LibraryItem).where(LibraryItem.id.in_(ids)))).scalars().all()}
+    return [items[i] for i in ids if i in items and items[i].tg_file_id]
