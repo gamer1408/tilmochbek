@@ -34,6 +34,7 @@ from backend.pipeline.cache_manager import get_cached_dub
 from backend.service import execute_dubbing, friendly_error
 from backend.runtime import rate_limit, cleanup_loop
 from backend.billing import router as billing_router, click_enabled
+from backend.relay import router as relay_router
 from backend.telegram_bot import start_telegram_bot, stop_telegram_bot
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
@@ -69,6 +70,7 @@ app.add_middleware(
 )
 
 app.include_router(billing_router)
+app.include_router(relay_router)
 
 # In-memory progress tracker (finished jobs are pruned after one hour)
 jobs: Dict[str, Dict[str, Any]] = {}

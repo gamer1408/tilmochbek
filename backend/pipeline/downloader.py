@@ -13,7 +13,7 @@ logger = logging.getLogger(__name__)
 def _get_ffmpeg_dir() -> Optional[str]:
     return str(Path(FFMPEG_PATH).parent) if os.path.isabs(FFMPEG_PATH) else None
 
-def download_youtube_audio(url: str, job_dir: Path) -> Dict[str, Any]:
+def _direct_download_youtube_audio(url: str, job_dir: Path) -> Dict[str, Any]:
     """
     Rapid Audio Ingestion:
     Downloads ONLY the lightweight audio stream from YouTube in 2-3 seconds,
@@ -81,7 +81,7 @@ def download_youtube_audio(url: str, job_dir: Path) -> Dict[str, Any]:
         "url": url
     }
 
-def download_youtube_video_stream(url: str, job_dir: Path) -> str:
+def _direct_download_youtube_video_stream(url: str, job_dir: Path) -> str:
     """
     Background Video Stream Ingestion:
     Downloads the video track concurrently while transcription & translation run.
@@ -134,6 +134,27 @@ def download_youtube_video_stream(url: str, job_dir: Path) -> str:
 
     logger.info(f"Video stream ready: {video_out} ({os.path.getsize(video_out)} bytes)")
     return video_out
+
+def download_youtube_audio(url: str, job_dir: Path) -> Dict[str, Any]:
+    """Avval uy kompyuteridagi relay (agar ulangan bo'lsa), bo'lmasa to'g'ridan-to'g'ri yuklash."""
+    from backend import relay
+    if relay.relay_available():
+        try:
+            return relay.fetch_audio(url, job_dir)
+        except Exception as e:
+            logger.warning(f"Relay audio yiqildi, to'g'ridan-to'g'ri urinamiz: {e}")
+    return _direct_download_youtube_audio(url, job_dir)
+
+
+def download_youtube_video_stream(url: str, job_dir: Path) -> str:
+    from backend import relay
+    if relay.relay_available():
+        try:
+            return relay.fetch_video(url, job_dir)
+        except Exception as e:
+            logger.warning(f"Relay video yiqildi, to'g'ridan-to'g'ri urinamiz: {e}")
+    return _direct_download_youtube_video_stream(url, job_dir)
+
 
 def download_youtube_video(url: str, job_dir: Path) -> Dict[str, Any]:
     """

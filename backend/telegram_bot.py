@@ -21,6 +21,7 @@ from backend.models import User
 from backend.db import get_db_context
 from backend.service import execute_dubbing, friendly_error
 from backend.billing import click_enabled, create_click_payment
+from backend import library as lib
 from backend.pipeline.quota import (
     PLANS, QuotaError, get_usage, ensure_can_start, activate_plan, grant_referral_bonus, REFERRAL_BONUS_VIDEOS,
 )
@@ -147,6 +148,12 @@ async def handle_start_command(message: types.Message):
         "Buyruqlar: /tarif · /profil · /taklif · /yordam"
     )
     await message.answer(text, reply_markup=main_keyboard(), parse_mode=ParseMode.HTML)
+    # Telegram kanaldagi "O'zbekcha eshit" tugmasi: t.me/bot?start=v_<YouTube ID>[__manba]
+    arg = parts[1].strip() if len(parts) > 1 else ""
+    if arg.startswith("v_"):
+        vid = arg[2:].split("__", 1)[0]
+        if re.fullmatch(r"[\w\-]{6,20}", vid):
+            await _offer_voice(message, user, f"https://www.youtube.com/watch?v={vid}")
 
 
 def help_text() -> str:
@@ -156,7 +163,7 @@ def help_text() -> str:
         "• Yoki 20 MB gacha video fayl yuboring\n"
         "• Dublyaj odatda 1–3 daqiqa oladi\n"
         f"• Tayyor fayllar serverda {int(FILE_TTL_HOURS)} soat saqlanadi\n\n"
-        "/tarif — tariflar va to'lov\n/profil — qolgan videolar\n/taklif — do'st taklif qilib +1 video oling"
+        "/tarif — tariflar va to'lov\n/profil — qolgan videolar\n/top — eng ko'p tarjima qilingan videolar (bonus)\n/taklif — do'st taklif qilib +1 video oling"
         + (f"\n\nYordam: {esc(SUPPORT_CONTACT)}" if SUPPORT_CONTACT else "")
     )
 
@@ -166,8 +173,10 @@ def plans_text() -> str:
     for p in PLANS.values():
         price = "Bepul" if p["price"] == 0 else f"{p['price']:,}".replace(",", " ") + " so'm"
         old = f" <s>{p['old_price']:,}</s>".replace(",", " ") if p.get("old_price") else ""
+        bonus = lib.LIBRARY_BONUS.get(p["key"], 0)
+        bonus_txt = "cheksiz" if bonus >= 9999 else f"{bonus} ta"
         lines.append(f"• <b>{p['name']}</b> — {price}{old}\n   {p['videos']} ta video / {p['days']} kun, "
-                     f"har biri {p['max_minutes']} daqiqagacha")
+                     f"har biri {p['max_minutes']} daqiqagacha\n   🎁 + {bonus_txt} tayyor video bonus")
     if click_enabled():
         lines.append("\n💳 Quyidagi tugmalardan birini bosib <b>Click</b> orqali to'lang, tarif avtomatik yoqiladi.")
     else:
@@ -280,12 +289,19 @@ async def handle_youtube_message(message: types.Message):
     if not match:
         return
     user = await get_or_create_telegram_user(message.from_user)
+    await _offer_voice(message, user, match.group(1))
+
+
+async def _offer_voice(message: types.Message, user: User, url: str):
+    """Havola qabul qilindi: limitni tekshiradi va ovoz tanlashni so'raydi (Telegram kanal tugmasidan ham shu yerga keladi)."""
     try:
         async with get_db_context() as db:
             await ensure_can_start(db, user, 1 if message.from_user.id in _busy_users else 0)
     except QuotaError as e:
-        await message.answer(f"⚠️ {esc(str(e))}\n\n{plans_text()}", parse_mode=ParseMode.HTML, reply_markup=plans_keyboard())
-        return
+        # limit tugagan bo'lsa ham, tayyor videoni bonus sifatida olish mumkin
+        if not await _library_bonus_possible(user, url):
+            await message.answer(f"⚠️ {esc(str(e))}\n\n{plans_text()}", parse_mode=ParseMode.HTML, reply_markup=plans_keyboard())
+            return
     if message.from_user.id in _busy_users:
         await message.answer("⏳ Avvalgi videongiz hali tayyorlanmoqda. Tugagach yangisini yuboring.")
         return
@@ -294,7 +310,7 @@ async def handle_youtube_message(message: types.Message):
     for k in [k for k, v in _pending.items() if now - v[2] > PENDING_TTL]:
         _pending.pop(k, None)
     token = uuid.uuid4().hex[:10]
-    _pending[token] = (match.group(1), message.from_user.id, now)
+    _pending[token] = (url, message.from_user.id, now)
     await message.reply("🎙 Qaysi ovozda dublyaj qilamiz?", reply_markup=voice_keyboard(token))
 
 
@@ -313,6 +329,14 @@ async def handle_voice_choice(query: types.CallbackQuery):
         return
     await query.answer()
     user = await get_or_create_telegram_user(query.from_user)
+    if await _deliver_from_library(query.message, user, entry[0], gender):
+        return
+    try:
+        async with get_db_context() as db:
+            await ensure_can_start(db, user)
+    except QuotaError as e:
+        await query.message.answer(f"⚠️ {esc(str(e))}\n\n{plans_text()}", parse_mode=ParseMode.HTML, reply_markup=plans_keyboard())
+        return
     status_msg = await query.message.edit_text("⏳ Dublyaj boshlanmoqda...")
     _spawn(process_job(query.message.chat.id, status_msg, entry[0], True, user, gender, query.from_user.id))
 
@@ -380,8 +404,10 @@ async def process_job(chat_id: int, status_msg: types.Message, source: str, is_y
                 out_path = small
         if out_path.stat().st_size <= TG_UPLOAD_LIMIT:
             await safe_edit(status_msg, "🚀 Dublyaj tayyor! Video yuborilmoqda...")
-            await status_msg.bot.send_video(chat_id=chat_id, video=FSInputFile(str(out_path), filename="tilmochbek.mp4"),
-                                            caption=caption, parse_mode=ParseMode.HTML, supports_streaming=True)
+            sent = await status_msg.bot.send_video(chat_id=chat_id, video=FSInputFile(str(out_path), filename="tilmochbek.mp4"),
+                                                   caption=caption, parse_mode=ParseMode.HTML, supports_streaming=True)
+            if is_youtube:
+                await _remember_in_library(user, source, voice_gender, title, float(result.get("duration") or 0), sent)
             await status_msg.delete()
         elif is_public_url(PUBLIC_BASE_URL):
             link = f"{PUBLIC_BASE_URL}{result['video_url']}"
@@ -396,6 +422,152 @@ async def process_job(chat_id: int, status_msg: types.Message, source: str, is_y
         _busy_users.discard(tg_id)
 
 
+
+# ---------- library (tayyor videolar, bonus, /top) ----------
+
+async def _library_bonus_possible(user: User, url: str) -> bool:
+    try:
+        async with get_db_context() as db:
+            used, limit = await lib.bonus_status(db, user)
+            if used >= limit:
+                return False
+            for gender in ("male", "female"):
+                item = await lib.get_item(db, url, gender)
+                if item and item.tg_file_id:
+                    return True
+    except Exception as e:
+        logger.warning(f"library bonus check failed: {e}")
+    return False
+
+
+async def _remember_in_library(user: User, url: str, voice: str, title: str, duration: float, sent: types.Message):
+    try:
+        file_id = sent.video.file_id if sent and sent.video else None
+        async with get_db_context() as db:
+            await lib.save_after_dub(db, user.id, url, voice, title, duration, file_id)
+    except Exception as e:  # kutubxona xatosi hech qachon yetkazib berishni buzmasligi kerak
+        logger.warning(f"library save failed: {e}")
+
+
+async def _deliver_from_library(msg: types.Message, user: User, url: str, gender: str, item_id: Optional[int] = None) -> bool:
+    """Tayyor videoni bonus sifatida yuboradi. True = yuborildi (yoki foydalanuvchiga javob berildi)."""
+    try:
+        async with get_db_context() as db:
+            item = await lib.get_item_by_id(db, item_id) if item_id else await lib.get_item(db, url, gender)
+            if not item or not item.tg_file_id:
+                return False
+            used, limit = await lib.bonus_status(db, user)
+            fid, iid, title = item.tg_file_id, item.id, item.title
+            credit = item.credit if item.is_public else None
+        if used >= limit:
+            if item_id:
+                await msg.answer("🎁 Bu davrdagi bonus limitingiz tugadi. Tarifni yangilang yoki do'stingizni taklif qiling.\n\n"
+                                 + plans_text(), parse_mode=ParseMode.HTML, reply_markup=plans_keyboard())
+                return True
+            return False
+        left = "cheksiz" if limit >= 9999 else str(max(0, limit - used - 1))
+        caption = (f"🎁 <b>{esc(title[:200])}</b>\nBu video tayyor edi, <b>bonus</b> sifatida yuborildi. "
+                   f"Tarjima limitingizdan ayirilmadi.\nBonus qoldi: <b>{left}</b>")
+        if credit:
+            caption += f"\nManba: {esc(credit)}"
+        try:
+            await msg.bot.send_video(chat_id=msg.chat.id, video=fid, caption=caption,
+                                     parse_mode=ParseMode.HTML, supports_streaming=True)
+        except Exception as e:
+            logger.warning(f"library file_id send failed (item {iid}): {e}")
+            async with get_db_context() as db:
+                await lib.invalidate_file_id(db, iid)
+            return False
+        async with get_db_context() as db:
+            await lib.record_request(db, user.id, iid, "bonus")
+        if not item_id:
+            await safe_edit(msg, "✅ Tayyor video bonus sifatida yuborildi.")
+        return True
+    except Exception as e:
+        logger.warning(f"library delivery failed: {e}")
+        return False
+
+
+async def handle_top_command(message: types.Message):
+    async with get_db_context() as db:
+        rows = await lib.top_items(db)
+    if not rows:
+        await message.answer("🔥 Eng ko'p tarjima qilingan videolar ro'yxati hali shakllanmoqda. YouTube havolasini yuboring, "
+                             "ko'p so'ralgan videolar shu yerda paydo bo'ladi.")
+        return
+    lines = ["🔥 <b>Eng ko'p tarjima qilingan videolar</b>\n"]
+    buttons = []
+    for i, (item, users_n) in enumerate(rows, 1):
+        lines.append(f"{i}. <b>{esc(item.title[:80])}</b> — {users_n} kishi · <a href=\"{esc(item.url)}\">asl video</a>")
+        buttons.append([InlineKeyboardButton(text=f"🎁 {i}-ni bonus sifatida olish", callback_data=f"lib:{item.id}")])
+    lines.append("\nBonus tayyor videolar uchun beriladi va tarjima limitingizdan ayirilmaydi.")
+    await message.answer("\n".join(lines), parse_mode=ParseMode.HTML, disable_web_page_preview=True,
+                         reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons))
+
+
+async def handle_library_callback(query: types.CallbackQuery):
+    try:
+        item_id = int((query.data or "").split(":", 1)[1])
+    except (ValueError, IndexError):
+        await query.answer()
+        return
+    user = await get_or_create_telegram_user(query.from_user)
+    await query.answer()
+    ok = await _deliver_from_library(query.message, user, "", "", item_id=item_id)
+    if not ok:
+        await query.message.answer("Bu video hozir mavjud emas. Havolasini yuborsangiz, yangidan tayyorlab beraman.")
+
+
+async def handle_lib_command(message: types.Message):
+    """Admin: kutubxona ro'yxati."""
+    if message.from_user.id not in ADMIN_TELEGRAM_IDS:
+        return
+    async with get_db_context() as db:
+        rows = await lib.recent_items(db)
+    if not rows:
+        await message.answer("Kutubxona bo'sh.")
+        return
+    lines = ["<b>Kutubxona (oxirgi 15)</b>"]
+    for item, users_n in rows:
+        mark = "🟢" if item.is_public else "⚪"
+        lines.append(f"{mark} #{item.id} [{item.license}] {item.voice_gender} · {users_n} kishi · {esc(item.title[:50])}")
+    lines.append("\nO'zgartirish: /libset &lt;id&gt; &lt;own|cc|permission|private&gt; [kredit]")
+    await message.answer("\n".join(lines), parse_mode=ParseMode.HTML)
+
+
+async def handle_libset_command(message: types.Message):
+    """Admin: /libset <id> <own|cc|permission|private> [kredit]"""
+    if message.from_user.id not in ADMIN_TELEGRAM_IDS:
+        return
+    args = (message.text or "").split(maxsplit=3)[1:]
+    if len(args) < 2 or not args[0].isdigit() or args[1].lower() not in lib.LICENSES:
+        await message.answer("Format: /libset <id> <own|cc|permission|private> [kredit]")
+        return
+    credit = args[2] if len(args) > 2 else None
+    async with get_db_context() as db:
+        item = await lib.set_license(db, int(args[0]), args[1].lower(), credit)
+    await message.answer("✅ Yangilandi." if item else "Topilmadi.")
+
+
+async def handle_libadd(message: types.Message):
+    """Admin: tayyor dublyaj videoni yuboring, izohga: /libadd <youtube_url> <litsenziya> [male|female] | Sarlavha | Kredit"""
+    if message.from_user.id not in ADMIN_TELEGRAM_IDS or not message.video:
+        return
+    body = (message.caption or "")[len("/libadd"):].strip()
+    parts = [p.strip() for p in body.split("|")]
+    head = parts[0].split() if parts else []
+    if len(head) < 2 or head[1].lower() not in lib.LICENSES:
+        await message.answer("Format (video izohida): /libadd <youtube_url> <own|cc|permission|private> [male|female] | Sarlavha | Kredit")
+        return
+    gender = head[2].lower() if len(head) > 2 and head[2].lower() in ("male", "female") else "male"
+    title = parts[1] if len(parts) > 1 else ""
+    credit = parts[2] if len(parts) > 2 and parts[2] else None
+    async with get_db_context() as db:
+        item = await lib.register_admin_item(db, head[0], gender, title, float(message.video.duration or 0),
+                                             head[1].lower(), credit, message.video.file_id)
+    await message.answer(f"✅ Kutubxonaga qo'shildi: #{item.id} [{item.license}] {esc(item.title)}", parse_mode=ParseMode.HTML)
+
+
 def setup_handlers(d: Dispatcher):
     d.message.register(handle_start_command, CommandStart())
     d.message.register(handle_plans_command, Command("tarif", "tariflar", "plans"))
@@ -404,6 +576,11 @@ def setup_handlers(d: Dispatcher):
     d.message.register(handle_help_command, Command("yordam", "help"))
     d.message.register(handle_activate_command, Command("activate"))
     d.message.register(handle_id_command, Command("id"))
+    d.message.register(handle_top_command, Command("top"))
+    d.message.register(handle_lib_command, Command("lib"))
+    d.message.register(handle_libset_command, Command("libset"))
+    d.callback_query.register(handle_library_callback, F.data.startswith("lib:"))
+    d.message.register(handle_libadd, F.video, F.caption.startswith("/libadd"))
     d.callback_query.register(handle_help_callback, F.data == "show_help")
     d.callback_query.register(handle_plans_callback, F.data == "show_plans")
     d.callback_query.register(handle_buy_callback, F.data.startswith("buy:"))
@@ -426,6 +603,7 @@ async def start_telegram_bot():
                 types.BotCommand(command="start", description="Boshlash"),
                 types.BotCommand(command="tarif", description="Tariflar va to'lov"),
                 types.BotCommand(command="profil", description="Mening hisobim"),
+                types.BotCommand(command="top", description="Eng ko'p tarjima qilingan videolar"),
                 types.BotCommand(command="taklif", description="Do'st taklif qilish (+1 video)"),
                 types.BotCommand(command="yordam", description="Qo'llanma"),
             ])

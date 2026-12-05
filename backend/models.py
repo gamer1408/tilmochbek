@@ -1,6 +1,6 @@
 import os
 import datetime
-from sqlalchemy import Column, Integer, BigInteger, String, Float, DateTime, Text, ForeignKey
+from sqlalchemy import Column, Integer, BigInteger, String, Float, DateTime, Text, ForeignKey, UniqueConstraint
 from sqlalchemy.orm import declarative_base, relationship
 
 Base = declarative_base()
@@ -96,3 +96,38 @@ class Payment(Base):
     prepare_id = Column(Integer, nullable=True)
     created_at = Column(DateTime, default=datetime.datetime.utcnow)
     paid_at = Column(DateTime, nullable=True)
+
+
+LIBRARY_PUBLIC_LICENSES = ("own", "cc", "permission")
+
+
+class LibraryItem(Base):
+    """Tayyor dublyaj kutubxonasi: bir marta tayyorlangan video qayta hisoblanmasdan yuboriladi."""
+    __tablename__ = "library_items"
+    __table_args__ = (UniqueConstraint("video_key", "voice_gender", name="uq_library_video_voice"),)
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    video_key = Column(String(64), nullable=False, index=True)       # YouTube ID yoki havola xeshi
+    voice_gender = Column(String(16), default="male")
+    url = Column(String(1000), nullable=False)
+    title = Column(String(500), default="Video")
+    duration = Column(Float, default=0.0)
+    license = Column(String(16), default="private")                  # own | cc | permission | private
+    credit = Column(String(255), nullable=True)                      # muallif nomi (kredit)
+    tg_file_id = Column(String(255), nullable=True)                  # Telegram file_id: qayta yuborish bepul
+    created_at = Column(DateTime, default=datetime.datetime.utcnow)
+
+    @property
+    def is_public(self) -> bool:
+        return (self.license or "private") in LIBRARY_PUBLIC_LICENSES
+
+
+class LibraryRequest(Base):
+    """Kim qaysi tayyor videoni so'ragani (faqat hisob uchun; foydalanuvchilarga hech qachon ko'rsatilmaydi)."""
+    __tablename__ = "library_requests"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    user_id = Column(Integer, nullable=False, index=True)
+    item_id = Column(Integer, nullable=False, index=True)
+    kind = Column(String(8), default="dub")                          # "bonus" | "dub"
+    created_at = Column(DateTime, default=datetime.datetime.utcnow, index=True)
