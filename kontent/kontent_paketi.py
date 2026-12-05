@@ -228,7 +228,7 @@ def _validate(d: dict) -> dict:
     return d
 
 
-def call_llm(prompt: str) -> str:
+def call_llm(prompt: str, temp: float = 0.4) -> str:
     """Tartib: Gemini -> Groq (CONTENT_LLM_ORDER bilan o'zgartiriladi). Gemini modeli 404 bersa, kalitga ochiq model topiladi."""
     from backend.config import GEMINI_API_KEY, GEMINI_MODEL, GROQ_API_KEY
     from backend import gemini_models, usage
@@ -248,8 +248,8 @@ def call_llm(prompt: str) -> str:
                     models += [m for m in gemini_models.discover(client) if m not in models and m not in gemini_models._dead][:2]
                 for model in models:
                     try:
-                        tc = _thinking_config(types, model) if name == "gemini" else None
-                        cfg = types.GenerateContentConfig(temperature=0.4, response_mime_type="application/json",
+                        tc = _thinking_config(types, model, os.getenv("CONTENT_THINKING_LEVEL", "low")) if name == "gemini" else None
+                        cfg = types.GenerateContentConfig(temperature=temp, response_mime_type="application/json",
                                                           **({"thinking_config": tc} if tc else {}))
                         resp = client.models.generate_content(model=model, contents=prompt, config=cfg)
                         usage.log_usage(name, model, resp)
@@ -266,7 +266,7 @@ def call_llm(prompt: str) -> str:
                 client = groq.Groq(api_key=GROQ_API_KEY, timeout=90.0)
                 res = client.chat.completions.create(
                     model=os.getenv("CONTENT_GROQ_MODEL", "openai/gpt-oss-120b"),
-                    messages=[{"role": "user", "content": prompt}], temperature=0.4,
+                    messages=[{"role": "user", "content": prompt}], temperature=temp,
                     response_format={"type": "json_object"})
                 if res.choices[0].message.content:
                     return res.choices[0].message.content
@@ -280,14 +280,24 @@ def generate_content(title: str, channel: str, duration: float, transcript: str)
     prompt = (PROMPT.replace("__TITLE__", title or "?").replace("__CHANNEL__", channel or "?")
               .replace("__DURATION__", fmt_time(duration) if duration else "?")
               .replace("__TRANSCRIPT__", transcript[:120000]))
-    last = None
-    for attempt in range(2):
+    from backend.uz_fix import fix_deep
+    last, best = None, None
+    for attempt in range(3):
         try:
-            return _validate(_extract_json(call_llm(prompt)))
+            data = _validate(_extract_json(call_llm(prompt, 0.4 if attempt == 0 else 0.2)))
+            data, n = fix_deep(data)
+            if n == 0:
+                return data
+            log(f"  (LLM matnida {n} ta begona so'z topildi va tuzatildi{'; qayta urinamiz' if attempt < 1 else ''})")
+            best = best or data
+            if attempt >= 1:
+                return best
         except Exception as e:
             last = e
             log(f"  (javob yaroqsiz, qayta urinish: {str(e)[:100]})")
             time.sleep(2)
+    if best:
+        return best
     raise RuntimeError(f"Kontent yaratilmadi: {last}")
 
 
@@ -306,9 +316,11 @@ def _brand_font_css() -> str:
 
 
 def _logo_uri() -> str:
-    for d in BRAND_DIRS:
-        if d and (d / "logo1.png").exists():
-            return (d / "logo1.png").as_uri()
+    """Tilmochbek logotipi (qorong'i fon uchun). Eski 'brend' papkasidagi logo1.png ishlatilmaydi (u boshqa brend)."""
+    here = Path(__file__).resolve().parent.parent / "reels" / "logo"
+    for name in ("tilmochbek_logo_toliq_qorongi.png", "tilmochbek_logo_qorongi.png"):
+        if (here / name).exists():
+            return (here / name).as_uri()
     return ""
 
 
@@ -332,8 +344,8 @@ def build_pdf_html(data: dict, meta: dict) -> str:
 @page {{ size: A4; margin: 0 }}
 *{{box-sizing:border-box}}
 body{{margin:0;font-family:'MS','Montserrat','Segoe UI',Arial,sans-serif;color:#15151A;font-size:11.5pt;line-height:1.5}}
-.head{{background:#15151A;color:#fff;padding:34px 44px 28px}}
-.logo{{height:34px}} .logo-t{{font-weight:800;font-size:18pt;color:#EF4B38}}
+.head{{background:#121212;color:#fff;padding:30px 44px 28px}}
+.logo{{height:46px;display:block;margin-left:-8px}} .logo-t{{font-weight:800;font-size:18pt;color:#EF4B38}}
 .head h1{{margin:18px 0 8px;font-size:22pt;line-height:1.2;font-weight:800}}
 .head p{{margin:0;color:#EF4B38;font-weight:500}}
 .wrap{{padding:26px 44px 30px}}
@@ -472,7 +484,8 @@ def build_pack(url: str, transcript_file: str = "", note: str = "") -> Path:
     out.mkdir(parents=True, exist_ok=True)
     log(f"\n== {url}")
     info = fetch_info(url)
-    meta = {"url": url, "video_id": vid, "title": info.get("title", ""), "channel": info.get("channel", ""),
+    clean_url = f"https://youtu.be/{vid}"  # ?si=... kuzatuv izini olib tashlaymiz
+    meta = {"url": clean_url, "video_id": vid, "title": info.get("title", ""), "channel": info.get("channel", ""),
             "channel_url": info.get("channel_url", ""), "license": info.get("license", ""),
             "duration": info.get("duration", 0.0)}
     if transcript_file:

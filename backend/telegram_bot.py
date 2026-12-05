@@ -448,6 +448,12 @@ async def process_job(chat_id: int, status_msg: types.Message, source: str, is_y
             if is_youtube:
                 await _remember_in_library(user, source, voice_gender, title, float(result.get("duration") or 0), sent)
             await status_msg.delete()
+            # Telegram videoni o'zida saqlaydi (file_id orqali qayta yuborish bepul): serverda nusxa qoldirmaymiz, joy tejaladi
+            for f in {out_path, Path(result["out_file"])}:
+                try:
+                    f.unlink(missing_ok=True)
+                except OSError:
+                    pass
         elif is_public_url(PUBLIC_BASE_URL):
             link = f"{PUBLIC_BASE_URL}{result['video_url']}"
             await safe_edit(status_msg, f"{caption}\n\n📥 Video katta (50 MB dan oshiq), yuklab oling "

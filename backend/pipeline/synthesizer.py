@@ -20,49 +20,52 @@ TTS_SEMAPHORE = asyncio.Semaphore(6)
 MAX_SPEEDUP = 1.3
 SLOT_GAP = 0.15  # breathing room kept before the next sentence
 
+TRIM_FILTER = ("silenceremove=start_periods=1:start_duration=0:start_threshold=-45dB,areverse,"
+               "silenceremove=start_periods=1:start_duration=0:start_threshold=-45dB,areverse")
+
+
+def _ffmpeg_replace(input_audio: str, filter_str: str) -> bool:
+    """ffmpeg filtri bilan faylni joyida almashtiradi. Muvaffaqiyatsiz bo'lsa asl fayl tegmaydi."""
+    temp_output = input_audio + ".tmp.mp3"
+    try:
+        subprocess.run([FFMPEG_PATH, "-y", "-i", input_audio, "-filter:a", filter_str, "-vn", temp_output],
+                       check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        if os.path.exists(temp_output) and os.path.getsize(temp_output) > 800:
+            os.replace(temp_output, input_audio)
+            return True
+    except Exception as e:
+        logger.warning(f"ffmpeg filter '{filter_str[:30]}' non-critical warning: {e}")
+    if os.path.exists(temp_output):
+        try:
+            os.remove(temp_output)
+        except Exception:
+            pass
+    return False
+
+
 def speed_adjust_audio(input_audio: str, target_max_duration: float) -> float:
     """
-    Dynamically aligns synthesized speech duration with the target subtitle segment window
-    using the FFmpeg atempo filter. Prevents vocal collision and cross-segment bleed.
+    1) Edge-TTS har gap boshi/oxiriga qo'shgan sukutni kesadi (gaplar orasidagi "bo'sh joy" kamayadi, tezlashtirish kamroq kerak bo'ladi).
+    2) Hali ham ajratilgan vaqtdan uzun bo'lsa, atempo bilan MAX_SPEEDUP gacha tezlashtiradi.
     """
     current_duration = get_audio_duration(input_audio)
-    if current_duration <= 0 or target_max_duration <= 0:
+    if current_duration <= 0:
+        return current_duration
+    if _ffmpeg_replace(input_audio, TRIM_FILTER):
+        trimmed = get_audio_duration(input_audio)
+        if trimmed > 0.2:
+            current_duration = trimmed
+    if target_max_duration <= 0:
         return current_duration
 
-    # If speech exceeds allocated segment time by > 5%
     if current_duration > (target_max_duration * 1.05):
-        speedup_factor = current_duration / target_max_duration
-        # Cap speedup so speech stays natural; the scheduler absorbs the rest
-        speedup_factor = min(MAX_SPEEDUP, max(1.05, speedup_factor))
-        
-        temp_output = input_audio + ".sped.mp3"
-        filter_str = f"atempo={speedup_factor:.2f}"
-        if speedup_factor > 2.0:
-            filter_str = f"atempo=2.0,atempo={speedup_factor / 2.0:.2f}"
-
-        cmd = [
-            FFMPEG_PATH, "-y",
-            "-i", input_audio,
-            "-filter:a", filter_str,
-            "-vn",
-            temp_output
-        ]
-        try:
-            subprocess.run(cmd, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-            if os.path.exists(temp_output) and os.path.getsize(temp_output) > 0:
-                os.replace(temp_output, input_audio)
-                new_duration = get_audio_duration(input_audio)
-                logger.info(f"Speed aligned: {current_duration:.2f}s -> {new_duration:.2f}s (target: {target_max_duration:.2f}s, {speedup_factor:.2f}x)")
-                return new_duration
-        except Exception as e:
-            logger.warning(f"Speed adjustment non-critical warning: {e}")
-            if os.path.exists(temp_output):
-                try:
-                    os.remove(temp_output)
-                except Exception:
-                    pass
-
+        speedup_factor = min(MAX_SPEEDUP, max(1.05, current_duration / target_max_duration))
+        if _ffmpeg_replace(input_audio, f"atempo={speedup_factor:.2f}"):
+            new_duration = get_audio_duration(input_audio)
+            logger.info(f"Speed aligned: {current_duration:.2f}s -> {new_duration:.2f}s (target: {target_max_duration:.2f}s, {speedup_factor:.2f}x)")
+            return new_duration
     return current_duration
+
 
 def _azure_tts_sync(text: str, voice: str, out_file: str) -> bool:
     """Edge-TTS 403 bersa zaxira: Azure Speech (bepul reja, o'sha uz-UZ ovozlari). AZURE_SPEECH_KEY/REGION kerak."""

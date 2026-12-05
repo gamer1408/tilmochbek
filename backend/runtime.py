@@ -1,4 +1,5 @@
 """Runtime helpers: concurrency limiter, rate limiting, storage cleanup daemon."""
+import os
 import time
 import shutil
 import asyncio
@@ -64,6 +65,18 @@ def cleanup_storage_once(ttl_hours: float = FILE_TTL_HOURS) -> Dict[str, int]:
                 pass
     except Exception as e:
         logger.warning(f"Output cleanup error: {e}")
+    # Disk to'lib ketmasligi uchun: outputs hajmi chegaradan oshsa, eng eskilaridan boshlab o'chiriladi
+    try:
+        limit = float(os.getenv("MAX_OUTPUT_MB", "3000")) * 1024 * 1024
+        files = sorted((f for f in OUTPUT_DIR.glob("*.mp4")), key=lambda f: f.stat().st_mtime)
+        total = sum(f.stat().st_size for f in files)
+        while files and total > limit:
+            f = files.pop(0)
+            total -= f.stat().st_size
+            f.unlink()
+            removed_out += 1
+    except Exception as e:
+        logger.warning(f"Output size cap error: {e}")
     try:
         for d in TEMP_DIR.iterdir():
             try:

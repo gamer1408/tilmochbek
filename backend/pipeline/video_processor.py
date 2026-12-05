@@ -155,11 +155,14 @@ def process_dubbed_video(
 
     # Step 2: 2-Input FFmpeg Stream Copy Muxing
     # Original track: faint ambience in pauses, pushed almost to silence whenever the Uzbek voice speaks
+    # Ikkala oqim bir xil format va chastotaga keltiriladi (aks holda sidechaincompress ba'zi ffmpeg'larda ishlamay,
+    # ducking jimgina o'chib qolardi). Ovoz -16 LUFS ga tekislanadi, asl audio ovoz gapirganda pasayadi.
+    fmt = "aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo"
     filter_complex = (
-        f"[1:a]volume={speech_gain * 0.5},asplit=2[voice][vsc];"
-        f"[0:a]volume=0.15[bg0];"
+        f"[1:a]highpass=f=70,loudnorm=I=-16:TP=-1.5:LRA=9,{fmt},asplit=2[voice][vsc];"
+        f"[0:a]{fmt},volume=0.15[bg0];"
         f"[bg0][vsc]sidechaincompress=threshold=0.01:ratio=20:attack=5:release=400:makeup=1[bg];"
-        f"[bg][voice]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[aout]"
+        f"[bg][voice]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,alimiter=limit=0.95[aout]"
     )
     simple_filter = (
         f"[0:a]volume={min(bg_volume, 0.04)}[bg];[1:a]volume={speech_gain}[voice];"

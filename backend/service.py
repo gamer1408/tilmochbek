@@ -129,6 +129,11 @@ async def _run(job_id, source, is_youtube, voice_gender, user, progress) -> Dict
         if wanted and spoken / wanted < 0.8:
             logger.error(f"Translation gate: only {spoken}/{wanted} sentences translated")
             raise RuntimeError("translation_unavailable")
+        # LLM tarjimon ishlamay, ko'p gap bepul so'zma-so'z tarjimonga tushib qolgan bo'lsa, chalkash ovoz yetkazmaymiz
+        free_n = sum(1 for t in translated if t.get("mt_free"))
+        if wanted and free_n / wanted > float(os.getenv("FREE_TRANSLATOR_MAX_SHARE", "0.25")):
+            logger.error(f"Translation quality gate: {free_n}/{wanted} sentences came from the free word-by-word translator")
+            raise RuntimeError("translation_unavailable")
 
         await progress("Ovoz Sintezi", 75, "O'zbekcha neyron ovoz sintezlanmoqda...")
         synthesized = await synthesize_uzbek_speech(translated, job_dir, voice_gender)

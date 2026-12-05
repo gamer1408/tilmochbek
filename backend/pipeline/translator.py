@@ -8,7 +8,7 @@ from typing import List, Dict, Any
 from concurrent.futures import ThreadPoolExecutor
 from deep_translator import GoogleTranslator
 from backend.config import GEMINI_API_KEY, GEMINI_MODEL, GROQ_API_KEY, OPENROUTER_API_KEY, OPENROUTER_MODEL
-from backend import usage, gemini_models
+from backend import usage, gemini_models, uz_fix
 
 logger = logging.getLogger(__name__)
 
@@ -85,6 +85,9 @@ def post_process_uzbek_text(text: str) -> str:
         return ""
     processed = re.sub(r'[\ufffd\x00-\x08\x0b\x0c\x0e-\x1f]', '', text)
     processed = processed.strip().replace("`", "'").replace("ʻ", "'").replace("ʼ", "'")
+    processed, _n = uz_fix.fix_glitches(processed)  # 'o me'yorida o'zbek' kabi LLM nuqsonlari
+    if _n:
+        logger.warning(f"LLM nuqsoni tuzatildi ({_n} joy): {processed[:60]}")
     
     for pattern, replacement in TERM_REPLACEMENTS:
         processed = re.sub(pattern, replacement, processed, flags=re.IGNORECASE)
@@ -149,7 +152,7 @@ def _out_cap(payload) -> int:
     return int(max(1024, chars / 1.5 + 40 * len(payload) + 1000))
 
 
-def _thinking_config(types, model_name: str):
+def _thinking_config(types, model_name: str, level: str = ""):
     """Tarjima uchun 'o'ylash' (thinking) kerak emas: u chiqish narxida pulga sanaladi. O'chirib qo'yamiz.
     GEMINI_THINKING=on qo'yilsa, Google'ning standart holati qaytadi."""
     if os.getenv("GEMINI_THINKING", "off").lower() == "on":
@@ -159,7 +162,7 @@ def _thinking_config(types, model_name: str):
         if "2.5" in m and "pro" not in m:
             return types.ThinkingConfig(thinking_budget=0)
         if m.startswith("gemini-3") or "latest" in m:
-            return types.ThinkingConfig(thinking_level="minimal")
+            return types.ThinkingConfig(thinking_level=(level or os.getenv("GEMINI_THINKING_LEVEL", "minimal")))
     except Exception as e:
         logger.debug(f"thinking config unsupported by SDK: {e}")
     return None
@@ -497,6 +500,7 @@ def _translate_chain(segments: List[Dict[str, Any]], target_lang: str = "uz") ->
                 logger.warning(f"Batch {bi + 1}: LLM tarjimasi bo'lmadi, faqat shu paket bepul tarjimonda ({len(batch)} gap)")
                 try:
                     done = translate_with_deep_translator(batch, target_lang)
+                    done = [{**d, "mt_free": True} for d in done]  # LLM bo'lmagan: sifati past (so'zma-so'z)
                 except Exception as e:
                     logger.error(f"Deep-Translator error: {e}")
                     done = [{**seg, "translated_text": ""} for seg in batch]
@@ -524,7 +528,7 @@ def _repair_translations(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     for i in bad:
         fixed = _translate_single_deep(items[i], tr)
         txt = fixed.get("translated_text", "")
-        items[i] = {**items[i], "translated_text": "" if looks_english(txt) else txt}
+        items[i] = {**items[i], "translated_text": "" if looks_english(txt) else txt, "mt_free": True}
     return items
 
 
@@ -557,6 +561,8 @@ def _cache_load(sentences):
 
 def _cache_save(sentences, items):
     try:
+        if any(it.get("mt_free") for it in items):
+            return  # past sifatli (bepul tarjimon) natija keshga yozilmaydi
         texts = [it.get("translated_text", "") for it in items]
         if len(texts) == len(sentences) and all((t or "").strip() for t in texts):  # faqat to'liq tarjima saqlanadi
             json.dump(texts, open(_cache_path(sentences), "w", encoding="utf-8"), ensure_ascii=False)
