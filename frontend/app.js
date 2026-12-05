@@ -151,10 +151,11 @@
     if (r.data.status === "expired") { resetUI(); toast(r.data.message || "Fayl muddati tugagan.", 6000); return; }
     finish(r.data);
   }
-  function showResult(d, titleOverride) {
+  function showResult(d, titleOverride, idOverride) {
     $("rTitle").textContent = titleOverride || d.title || "Tayyor video";
     const v = $("rVideo"); v.src = d.video_url; v.load();
     $("rDownload").href = d.video_url;
+    $("rCopy").dataset.id = idOverride || d.job_id || d.id || jobId || "";
     const segs = d.segments || [];
     $("rSegs").innerHTML = segs.length
       ? segs.map((s) => `<p>${esc(s.translated_text || s.text)}${s.text && s.text !== s.translated_text ? `<small>${esc(s.text)}</small>` : ""}</p>`).join("")
@@ -175,9 +176,15 @@
       const date = it.created_at ? new Date(it.created_at).toLocaleDateString("uz-UZ") : "";
       return `<div class="item ${live ? "" : "off"}"><div><h4>${esc(it.video_title || "Video")}</h4>
         <small>${date} · ${it.voice_gender === "female" ? "Madina" : "Sardor"}${live ? "" : " · muddati tugagan (24 soat)"}</small></div>
-        ${live ? `<div class="grp"><button class="btn btn-line" data-play="${i}" type="button">Ko'rish</button><a class="btn btn-ink" href="${esc(it.video_url)}" download>Yuklab olish</a></div>` : ""}</div>`;
+        ${live ? `<div class="grp"><button class="btn btn-line" data-play="${i}" type="button">Ko'rish</button><button class="btn btn-line" data-copy="${esc(it.id)}" type="button">Havola</button><a class="btn btn-ink" href="${esc(it.video_url)}" download>Yuklab olish</a></div>` : ""}</div>`;
     }).join("");
     box._items = h;
+  }
+
+  function copyLink(id) {
+    if (!id) return;
+    const url = location.origin + "/d/" + id;
+    (navigator.clipboard ? navigator.clipboard.writeText(url) : Promise.reject()).then(() => toast("Havola nusxalandi. Ochsangiz, video ko'rinadi."), () => toast(url, 9000));
   }
 
   /* ---------- ulash ---------- */
@@ -185,10 +192,12 @@
     const t = e.target;
     const plan = t.closest("[data-plan]"); if (plan) { buy(plan.dataset.plan); return; }
     const play = t.closest("[data-play]");
-    if (play) { const it = $("history")._items[+play.dataset.play]; showResult({ video_url: it.video_url, title: it.video_title, segments: [] }, it.video_title); return; }
+    if (play) { const it = $("history")._items[+play.dataset.play]; showResult({ video_url: it.video_url, title: it.video_title, segments: [] }, it.video_title, it.id); return; }
+    const cp = t.closest("[data-copy]"); if (cp) { copyLink(cp.dataset.copy); return; }
     if (t.closest("[data-close]")) closeMenu();
     if (!t.closest(".auth")) closeMenu();
   });
+  $("rCopy").addEventListener("click", () => copyLink($("rCopy").dataset.id));
   $("loginBtn").addEventListener("click", startLogin);
   $("lmClose").addEventListener("click", stopLogin);
   $("loginModal").addEventListener("click", (e) => { if (e.target === $("loginModal")) stopLogin(); });

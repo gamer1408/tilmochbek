@@ -524,7 +524,7 @@ async def process_job(chat_id: int, status_msg: types.Message, source: str, is_y
         caption = f"✅ <b>{esc(title[:200])}</b>\n⏱ {result['duration'] / 60:.1f} daqiqa · 🎙 Tilmochbek"
         link = f"{PUBLIC_BASE_URL}/d/{job_id}" if is_public_url(PUBLIC_BASE_URL) else None
         kb = InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text=f"📥 Yuklab olish ({int(FILE_TTL_HOURS)} soat)", url=link)],
+            [InlineKeyboardButton(text=f"▶️ Ko'rish va yuklab olish ({int(FILE_TTL_HOURS)} soat)", url=link)],
             [InlineKeyboardButton(text="📂 Videolarim", callback_data="history")]]) if link else None
         # Katta videoni qayta siqish (Railway'da sekin va sifatni buzadi) o'rniga yuklab olish havolasi beramiz.
         if out_path.stat().st_size > TG_UPLOAD_LIMIT and os.getenv("TG_SHRINK", "0") == "1":
@@ -546,17 +546,17 @@ async def process_job(chat_id: int, status_msg: types.Message, source: str, is_y
                         try:
                             _, author = await asyncio.to_thread(_oembed, source)
                             async with get_db_context() as db:
-                                await lib.set_license(db, item_id, "permission", author or None)
-                            rows.append([InlineKeyboardButton(text="🔒 Bonus darsdan olib tashlash", callback_data=f"libset:{item_id}:private")])
+                                await lib.set_license(db, item_id, LISTED, author or None)
+                            rows.append([InlineKeyboardButton(text="🔴 Bonusdan o'chirish", callback_data=f"libset:{item_id}:off")])
                             await status_msg.bot.send_message(
                                 chat_id, "🎁 Bu dublyaj <b>bonus darslarga avtomatik qo'shildi</b>: kanaldagi «Butun darsni o'zbekcha eshit» "
-                                         "tugmasi shu videoni darrov beradi. Xohlamasangiz, videoning ostidagi 🔒 tugmani bosing.",
+                                         "tugmasi shu videoni darrov beradi. Xohlamasangiz, videoning ostidagi «🔴 Bonusdan o'chirish» tugmasini bosing.",
                                 parse_mode=ParseMode.HTML)
                         except Exception as e:
                             logger.warning(f"auto publish failed: {e}")
                             auto = False
                     if not auto:
-                        rows.append([InlineKeyboardButton(text="🎁 Bonus darsga qo'shish", callback_data=f"libpub:{item_id}")])
+                        rows.append([InlineKeyboardButton(text="🎁 Bonus darsga qo'shish", callback_data=f"libset:{item_id}:on")])
                     try:
                         await sent.edit_reply_markup(reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
                     except Exception as e:
@@ -564,7 +564,7 @@ async def process_job(chat_id: int, status_msg: types.Message, source: str, is_y
             await status_msg.delete()
         elif link:
             await safe_edit(status_msg,
-                            f"{caption}\n\n📥 Video katta (Telegram 50 MB dan oshiq fayl yubormaydi). "
+                            f"{caption}\n\n▶️ Video katta (Telegram 50 MB dan oshiq fayl yubormaydi), shu sababli havola orqali ko'rasiz va xohlasangiz yuklab olasiz. "
                             f"Havola {int(FILE_TTL_HOURS)} soat amal qiladi. Keyinroq ham /tarix orqali topasiz.",
                             parse_mode=ParseMode.HTML, reply_markup=kb)
         else:
@@ -699,12 +699,12 @@ async def _history_view(user: User):
         kb_rows = ([bonus_row] if bonus_row else []) + [back_row("home")]
         return ("📂 <b>Videolarim</b>\n\nHali dublyaj yo'q. YouTube havolasini yuboring."
                 + ("\n\n🎁 Olgan bonus darslaringiz alohida bo'limda." if bonus_row else "")), InlineKeyboardMarkup(inline_keyboard=kb_rows)
-    lines = ["📂 <b>Videolarim</b>", f"Tayyor videolar {int(FILE_TTL_HOURS)} soat saqlanadi, shu vaqt ichida yuklab oling.\n"]
+    lines = ["📂 <b>Videolarim</b>", f"Tayyor videolar {int(FILE_TTL_HOURS)} soat saqlanadi. Tugmani bossangiz video ochiladi, xohlasangiz yuklab olasiz.\n"]
     buttons = []
     for j, left in live[:8]:
         h, m = int(left // 3600), int(left % 3600 // 60)
         lines.append(f"• {esc(j.video_title[:60])} — <i>{h} soat {m} daq qoldi</i>")
-        buttons.append([InlineKeyboardButton(text=f"📥 {j.video_title[:36]}", url=f"{PUBLIC_BASE_URL}/d/{j.id}")])
+        buttons.append([InlineKeyboardButton(text=f"▶️ {j.video_title[:36]}", url=f"{PUBLIC_BASE_URL}/d/{j.id}")])
     for j in expired[:4]:
         lines.append(f"⌛ {esc(j.video_title[:60])} — muddati tugagan")
     if expired:
@@ -750,8 +750,9 @@ async def handle_history_callback(query: types.CallbackQuery):
     await safe_edit(query.message, text, parse_mode=ParseMode.HTML, reply_markup=kb)
 
 
-def _library_view(fresh, top):
-    """Bonus darslar oynasi: yangi ochiq darslar + ko'p so'ralganlar. Tarjima limitidan ayirilmaydi."""
+def _library_view(fresh, top, admin: bool = False):
+    """Bonus darslar oynasi: yangi darslar + ko'p so'ralganlar. Tarjima limitidan ayirilmaydi.
+    Admin uchun har bir dars yonida o'chirish tugmasi va boshqaruv qatori bor."""
     lines = ["🎁 <b>Bonus darslar</b>", "Tayyor dublyajlar. Tarjima limitingizdan ayirilmaydi.\n"]
     buttons, seen, n = [], set(), 0
     if fresh:
@@ -761,7 +762,10 @@ def _library_view(fresh, top):
             seen.add(item.id)
             credit = f" · {esc(item.credit)}" if item.credit else ""
             lines.append(f"{n}. <b>{esc(item.title[:80])}</b>{credit}")
-            buttons.append([InlineKeyboardButton(text=f"▶️ {n}-ni ko'rish", callback_data=f"lib:{item.id}")])
+            row = [InlineKeyboardButton(text=f"▶️ {n}-ni ko'rish", callback_data=f"lib:{item.id}")]
+            if admin:
+                row.append(InlineKeyboardButton(text="🔴 o'chirish", callback_data=f"libset:{item.id}:off"))
+            buttons.append(row)
     hot = [(i, u) for i, u in top if i.id not in seen]
     if hot:
         lines.append("\n🔥 <b>Ko'p so'ralganlar</b>")
@@ -769,35 +773,33 @@ def _library_view(fresh, top):
             n += 1
             lines.append(f"{n}. <b>{esc(item.title[:80])}</b> — {users_n} kishi")
             buttons.append([InlineKeyboardButton(text=f"▶️ {n}-ni ko'rish", callback_data=f"lib:{item.id}")])
+    if not fresh and not hot:
+        lines.append("Hozircha darslar yo'q. Tez orada paydo bo'ladi.")
     buttons.append([InlineKeyboardButton(text="📚 Olgan darslarim", callback_data="history_bonus")])
+    if admin:
+        buttons.append([InlineKeyboardButton(text="⚙️ Boshqaruv", callback_data="libadm"),
+                        InlineKeyboardButton(text="➕ Yangi dars", callback_data="libnew")])
     buttons.append(back_row("home", "🏠 Bosh menyu"))
     return "\n".join(lines), InlineKeyboardMarkup(inline_keyboard=buttons)
 
 
-async def handle_top_command(message: types.Message):
+async def _bonus_screen(admin: bool):
     async with get_db_context() as db:
         fresh = await lib.new_public_items(db)
         top = await lib.top_items(db)
-    if not fresh and not top:
-        await message.answer("🎁 Bonus darslar tez orada shu yerda paydo bo'ladi. Hozircha YouTube havolasini yuboring.",
-                             reply_markup=back_kb("home", "🏠 Bosh menyu"))
-        return
-    text, kb = _library_view(fresh, top)
+    return _library_view(fresh, top, admin)
+
+
+async def handle_top_command(message: types.Message):
+    admin = await is_admin_user(message.bot, message.from_user.id)
+    text, kb = await _bonus_screen(admin)
     await message.answer(text, parse_mode=ParseMode.HTML, disable_web_page_preview=True, reply_markup=kb)
 
 
 async def handle_top_callback(query: types.CallbackQuery):
-    async with get_db_context() as db:
-        fresh = await lib.new_public_items(db)
-        top = await lib.top_items(db)
+    admin = await is_admin_user(query.bot, query.from_user.id)
+    text, kb = await _bonus_screen(admin)
     await query.answer()
-    if not fresh and not top:
-        await safe_edit(query.message, "🎁 Bonus darslar tez orada shu yerda paydo bo'ladi. Hozircha YouTube havolasini yuboring.",
-                        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
-                            [InlineKeyboardButton(text="📚 Olgan darslarim", callback_data="history_bonus")],
-                            back_row("home", "🏠 Bosh menyu")]))
-        return
-    text, kb = _library_view(fresh, top)
     await safe_edit(query.message, text, parse_mode=ParseMode.HTML, disable_web_page_preview=True, reply_markup=kb)
 
 
@@ -832,89 +834,99 @@ async def handle_xarajat_command(message: types.Message):
         f"<i>Aniq summa: AI Studio → Dashboard → Usage.</i>", parse_mode=ParseMode.HTML)
 
 
-def _lib_license_kb(item_id: int) -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="✅ Mening videom", callback_data=f"libset:{item_id}:own")],
-        [InlineKeyboardButton(text="🅲 CC BY (kredit bilan)", callback_data=f"libset:{item_id}:cc")],
-        [InlineKeyboardButton(text="📝 Muallifdan ruxsat bor", callback_data=f"libset:{item_id}:permission")],
-        [InlineKeyboardButton(text="🔒 Yopiq qolsin", callback_data=f"libset:{item_id}:private")]])
+LISTED, HIDDEN = "own", "private"       # ochiq (bonus ro'yxatida) / ro'yxatda emas. Boshqa nomlar eski yozuvlar uchun, ochiq hisoblanadi.
+_libadd_state: Dict[int, dict] = {}      # admin tg id -> {"url", "media", "ts"}
+LIBADD_TTL = 900
+
+
+def _toggle_btn(item) -> InlineKeyboardButton:
+    if item.is_public:
+        return InlineKeyboardButton(text=f"🔴 #{item.id} bonusdan o'chirish", callback_data=f"libset:{item.id}:off")
+    return InlineKeyboardButton(text=f"🟢 #{item.id} bonusga yoqish", callback_data=f"libset:{item.id}:on")
+
+
+async def _lib_admin_view():
+    async with get_db_context() as db:
+        rows = await lib.recent_items(db, 12)
+    lines, buttons = ["<b>Bonus boshqaruvi</b>", "🟢 bonusda · ⚪ bonusda emas\n"], []
+    if not rows:
+        lines.append("Hali video yo'q. Botda dublyaj qiling yoki «Yangi dars qo'shish» ni bosing.")
+    for item, users_n in rows:
+        mark = "🟢" if item.is_public else "⚪"
+        lines.append(f"{mark} #{item.id} {esc(item.title[:50])} · {users_n} kishi" + ("" if item.tg_file_id else " · fayl yo'q"))
+        if item.tg_file_id:
+            buttons.append([_toggle_btn(item)])
+    buttons.append([InlineKeyboardButton(text="➕ Yangi dars qo'shish", callback_data="libnew")])
+    buttons.append(back_row("show_top", "🎁 Bonus darslar"))
+    return "\n".join(lines), InlineKeyboardMarkup(inline_keyboard=buttons)
 
 
 async def handle_lib_command(message: types.Message):
-    """Admin: kutubxona ro'yxati, har biriga ochish/yopish tugmasi."""
+    """Admin: bonus boshqaruvi (har bir videoni bonusda yoqish/o'chirish, yangi dars qo'shish)."""
     if not await is_admin_user(message.bot, message.from_user.id):
         return
-    async with get_db_context() as db:
-        rows = await lib.recent_items(db, 10)
-    if not rows:
-        await message.answer("Kutubxona bo'sh. Dublyaj qiling yoki tayyor videoni izohga /libadd <havola> yozib yuboring.")
-        return
-    lines, buttons = ["<b>Kutubxona (oxirgi 10)</b>"], []
-    for item, users_n in rows:
-        mark = "🟢" if item.is_public else "⚪"
-        lines.append(f"{mark} #{item.id} [{item.license}] {item.voice_gender} · {users_n} kishi · {esc(item.title[:45])}")
-        if item.tg_file_id:
-            buttons.append([InlineKeyboardButton(
-                text=(f"🔒 #{item.id} yopish" if item.is_public else f"🎁 #{item.id} bonusga ochish"),
-                callback_data=(f"libset:{item.id}:private" if item.is_public else f"libpub:{item.id}"))])
-    await message.answer("\n".join(lines), parse_mode=ParseMode.HTML, reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons))
+    text, kb = await _lib_admin_view()
+    await message.answer(text, parse_mode=ParseMode.HTML, reply_markup=kb)
 
 
-async def handle_libset_command(message: types.Message):
-    """Admin: /libset <id> <own|cc|permission|private> [kredit]"""
-    if not await is_admin_user(message.bot, message.from_user.id):
-        return
-    args = (message.text or "").split(maxsplit=3)[1:]
-    if len(args) < 2 or not args[0].isdigit() or args[1].lower() not in lib.LICENSES:
-        await message.answer("Format: /libset <id> <own|cc|permission|private> [kredit]")
-        return
-    credit = args[2] if len(args) > 2 else None
-    async with get_db_context() as db:
-        item = await lib.set_license(db, int(args[0]), args[1].lower(), credit)
-    await message.answer("✅ Yangilandi." if item else "Topilmadi.")
-
-
-async def handle_libpub_callback(query: types.CallbackQuery):
-    """libpub:<id> - litsenziya tanlash oynasi."""
+async def handle_libadm_callback(query: types.CallbackQuery):
     if not await is_admin_user(query.bot, query.from_user.id):
         await query.answer("Faqat adminlar uchun.", show_alert=True)
         return
-    item_id = int((query.data or "libpub:0").split(":")[1] or 0)
+    text, kb = await _lib_admin_view()
     await query.answer()
-    await query.message.answer("🎁 Bu video bonus darslarga qo'shilsinmi? Litsenziyani tanlang:",
-                               reply_markup=_lib_license_kb(item_id))
+    await safe_edit(query.message, text, parse_mode=ParseMode.HTML, reply_markup=kb)
+
+
+async def handle_libset_command(message: types.Message):
+    """Admin: /libset <id> on|off"""
+    if not await is_admin_user(message.bot, message.from_user.id):
+        return
+    args = (message.text or "").split()[1:]
+    if len(args) < 2 or not args[0].isdigit() or args[1].lower() not in ("on", "off", "och", "yoq", "ochir"):
+        await message.answer("Format: /libset <id> on  yoki  /libset <id> off")
+        return
+    on = args[1].lower() in ("on", "och", "yoq")
+    async with get_db_context() as db:
+        item = await lib.set_license(db, int(args[0]), LISTED if on else HIDDEN, None)
+    await message.answer(("🟢 Bonusga yoqildi." if on else "🔴 Bonusdan o'chirildi.") if item else "Topilmadi.")
 
 
 async def handle_libset_callback(query: types.CallbackQuery):
-    """libset:<id>:<litsenziya>"""
+    """libset:<id>:on|off (eski yozuvlar: own/cc/permission = on, private = off)"""
     if not await is_admin_user(query.bot, query.from_user.id):
         await query.answer("Faqat adminlar uchun.", show_alert=True)
         return
     try:
-        _, sid, lic = (query.data or "").split(":")
+        _, sid, mode = (query.data or "").split(":")
         item_id = int(sid)
     except ValueError:
         await query.answer()
         return
+    on = mode not in ("off", "private")
     async with get_db_context() as db:
-        item = await lib.set_license(db, item_id, lic, None)
-        if item and lic in ("cc", "permission") and not item.credit:
-            item.credit = None
+        item = await lib.set_license(db, item_id, LISTED if on else HIDDEN, None)
     if not item:
         await query.answer("Topilmadi", show_alert=True)
         return
-    await query.answer("Tayyor")
-    link = f"https://t.me/{TELEGRAM_BOT_USERNAME}?start=v_{item.video_key}"
-    if lic == "private":
-        text = f"🔒 #{item.id} yopiq qoldi. Bonus bo'limida ko'rinmaydi."
+    await query.answer("Bonusga yoqildi" if on else "Bonusdan o'chirildi")
+    head = (query.message.text or "") if query.message else ""
+    if head.startswith("Bonus boshqaruvi"):
+        text, kb = await _lib_admin_view()
+        await safe_edit(query.message, text, parse_mode=ParseMode.HTML, reply_markup=kb)
+    elif head.startswith("🎁 Bonus darslar"):
+        text, kb = await _bonus_screen(True)
+        await safe_edit(query.message, text, parse_mode=ParseMode.HTML, disable_web_page_preview=True, reply_markup=kb)
     else:
-        text = (f"✅ #{item.id} <b>{esc(item.title[:80])}</b> bonus darslarga qo'shildi.\n\n"
-                f"Kanal postidagi «Butun darsni o'zbekcha eshit» tugmasi havolasi:\n{link}")
-    await safe_edit(query.message, text, parse_mode=ParseMode.HTML, disable_web_page_preview=True)
+        link = f"https://t.me/{TELEGRAM_BOT_USERNAME}?start=v_{item.video_key}"
+        extra = f"\n\nKanal tugmasi shu videoni darrov beradi:\n{link}" if on else ""
+        await safe_edit(query.message, (f"🟢 #{item.id} <b>{esc(item.title[:80])}</b> bonus darslarda." if on
+                                        else f"🔴 #{item.id} bonus darslardan o'chirildi.") + extra,
+                        parse_mode=ParseMode.HTML, disable_web_page_preview=True)
 
 
 async def _repair_admin_library(extra_tg_ids=()) -> int:
-    """Adminlar oldin dublyaj qilib, yopiq qolib ketgan videolarni bonus darsga ochadi (qayta ishga tushganda ham, /libtuzat da ham)."""
+    """Adminlar oldin dublyaj qilgan, bonusda ko'rinmay qolgan videolarni bonusga yoqadi (ishga tushganda ham, /libtuzat da ham)."""
     try:
         tg_ids = set(ADMIN_TELEGRAM_IDS) | set(extra_tg_ids)
         if not tg_ids:
@@ -928,19 +940,12 @@ async def _repair_admin_library(extra_tg_ids=()) -> int:
 
 
 async def handle_libtuzat_command(message: types.Message):
-    """Admin: yopiq qolib ketgan o'z dublyajlaringizni bonus darslarga ochadi va holatni ko'rsatadi."""
+    """Admin: o'zingiz dublyaj qilgan, bonusda ko'rinmay qolgan videolarni yoqadi va holatni ko'rsatadi."""
     if not await is_admin_user(message.bot, message.from_user.id):
         return
     n = await _repair_admin_library({message.from_user.id})
-    async with get_db_context() as db:
-        rows = await lib.recent_items(db, 12)
-    lines = [f"🔧 Tuzatildi: <b>{n}</b> ta video bonus darslarga ochildi.", "", "<b>Kutubxona holati</b>"]
-    for item, users_n in rows:
-        mark = "🟢 ochiq" if item.is_public else "⚪ yopiq"
-        have = "" if item.tg_file_id else " · fayl yo'q"
-        lines.append(f"{mark} #{item.id} {esc(item.title[:50])}{have}")
-    lines.append("\nBitta videoni yopish/ochish: /lib")
-    await message.answer("\n".join(lines), parse_mode=ParseMode.HTML)
+    text, kb = await _lib_admin_view()
+    await message.answer(f"🔧 Bonusga yoqildi: <b>{n}</b> ta video.\n\n" + text, parse_mode=ParseMode.HTML, reply_markup=kb)
 
 
 def _oembed(url: str) -> Tuple[str, str]:
@@ -956,14 +961,116 @@ def _oembed(url: str) -> Tuple[str, str]:
         return "", ""
 
 
-async def handle_libadd(message: types.Message):
-    """Admin: tayyor dublyaj videoni (video yoki fayl) botga yuboring, izohiga:
-       /libadd <youtube_havola> [own|cc|permission|private] [male|female] [| Sarlavha | Muallif]
-    Litsenziya yozilmasa, bot tugmalar bilan so'raydi. Sarlavha/muallif yozilmasa, YouTube'dan olinadi."""
+# ---------- yangi bonus dars qo'shish: 2 qadam (havola + video), tartibi farqsiz ----------
+
+def _libadd_active(message: types.Message) -> bool:
+    st = _libadd_state.get(message.from_user.id)
+    if not st:
+        return False
+    if time.time() - st["ts"] > LIBADD_TTL:
+        _libadd_state.pop(message.from_user.id, None)
+        return False
+    if message.text:
+        return not message.text.startswith("/")
+    if (message.caption or "").lower().startswith("/libadd"):
+        return False
+    return bool(message.video or message.document)
+
+
+def _libadd_prompt(st: dict) -> str:
+    have_u, have_m = bool(st.get("url")), bool(st.get("media"))
+    steps = [f"{'✅' if have_u else '1️⃣'} YouTube havolasi" + (" qabul qilindi" if have_u else " (asl video)"),
+             f"{'✅' if have_m else '2️⃣'} Tayyor o'zbekcha video" + (" qabul qilindi" if have_m else " (shu yerga yuboring: video yoki fayl)")]
+    return "➕ <b>Yangi bonus dars</b>\n" + "\n".join(steps) + "\n\nBekor qilish: /bekor"
+
+
+async def _libadd_start(message: types.Message, url: Optional[str] = None):
+    _libadd_state[message.from_user.id] = {"url": url, "media": None, "ts": time.time()}
+    await message.answer(_libadd_prompt(_libadd_state[message.from_user.id]), parse_mode=ParseMode.HTML)
+
+
+async def handle_libadd_command(message: types.Message):
+    """/libadd [havola]: qadamma-qadam. Video izohida /libadd <havola> bo'lsa ham ishlaydi."""
     if not await is_admin_user(message.bot, message.from_user.id):
         await message.reply("⛔ Bu buyruq faqat adminlar uchun. Telegram ID: "
-                            f"<code>{message.from_user.id}</code> (ADMIN_TELEGRAM_IDS ga qo'shing yoki to'lov kanaliga admin qiling).",
-                            parse_mode=ParseMode.HTML)
+                            f"<code>{message.from_user.id}</code> (Railway'da ADMIN_TELEGRAM_IDS ga qo'shing).", parse_mode=ParseMode.HTML)
+        return
+    if message.video or message.document:
+        await handle_libadd(message)
+        return
+    m = YOUTUBE_URL_REGEX.search(message.text or "")
+    await _libadd_start(message, m.group(1) if m else None)
+
+
+async def handle_libnew_callback(query: types.CallbackQuery):
+    if not await is_admin_user(query.bot, query.from_user.id):
+        await query.answer("Faqat adminlar uchun.", show_alert=True)
+        return
+    await query.answer()
+    await _libadd_start(_FromQuery(query))
+
+
+class _FromQuery:
+    """Callback'dan wizardni boshlash uchun message-ga o'xshash o'ram."""
+    def __init__(self, q: types.CallbackQuery):
+        self.from_user, self._m = q.from_user, q.message
+
+    async def answer(self, *a, **k):
+        return await self._m.answer(*a, **k)
+
+
+async def handle_libcancel_command(message: types.Message):
+    if _libadd_state.pop(message.from_user.id, None) is not None:
+        await message.answer("Bekor qilindi.")
+
+
+async def handle_libadd_step(message: types.Message):
+    """Wizard: havola yoki video kelganda saqlaydi, ikkalasi bo'lsa darrov qo'shadi."""
+    st = _libadd_state.get(message.from_user.id)
+    if not st:
+        return
+    st["ts"] = time.time()
+    if message.text:
+        m = YOUTUBE_URL_REGEX.search(message.text)
+        if not m:
+            await message.reply("Bu YouTube havolasiga o'xshamaydi. Havolani qayta yuboring yoki /bekor.")
+            return
+        st["url"] = m.group(1)
+    else:
+        media = message.video or message.document
+        if message.document and not (message.document.mime_type or "").startswith("video/"):
+            await message.reply("Bu video fayl emas. Tayyor video yuboring yoki /bekor.")
+            return
+        st["media"] = (media.file_id, float(getattr(media, "duration", 0) or 0))
+    if st.get("url") and st.get("media"):
+        _libadd_state.pop(message.from_user.id, None)
+        await _libadd_register(message, st["url"], st["media"][0], st["media"][1], [], "", None)
+    else:
+        await message.reply(_libadd_prompt(st), parse_mode=ParseMode.HTML)
+
+
+async def _libadd_register(message: types.Message, url: str, file_id: str, duration: float, words, title: str, credit: Optional[str]):
+    hidden = any(w in ("private", "yopiq") for w in words)
+    gender = next((w for w in words if w in ("male", "female")), "male")
+    if not title or not credit:
+        yt_title, yt_author = await asyncio.to_thread(_oembed, url)
+        title = title or yt_title or "Video"
+        credit = credit or yt_author or None
+    async with get_db_context() as db:
+        item = await lib.register_admin_item(db, url, gender, title, duration, HIDDEN if hidden else LISTED, credit, file_id)
+    link = f"https://t.me/{TELEGRAM_BOT_USERNAME}?start=v_{item.video_key}"
+    kb = InlineKeyboardMarkup(inline_keyboard=[[_toggle_btn(item)], [InlineKeyboardButton(text="➕ Yana dars", callback_data="libnew")]])
+    await message.reply((f"✅ #{item.id} <b>{esc(item.title[:80])}</b> bonus darslarga qo'shildi.\n"
+                         if not hidden else f"📥 #{item.id} <b>{esc(item.title[:80])}</b> saqlandi (bonusda ko'rinmaydi).\n")
+                        + f"Kanal tugmasi shu videoni darrov beradi:\n{link}",
+                        parse_mode=ParseMode.HTML, disable_web_page_preview=True, reply_markup=kb)
+
+
+async def handle_libadd(message: types.Message):
+    """Bir qadamda: tayyor videoni (video yoki fayl) botga yuboring, izohiga:  /libadd <youtube_havola> [| Sarlavha | Muallif]"""
+    if not await is_admin_user(message.bot, message.from_user.id):
+        await message.reply("⛔ Bu buyruq faqat adminlar uchun. Telegram ID: "
+                            f"<code>{message.from_user.id}</code> (Railway'da ADMIN_TELEGRAM_IDS ga qo'shing).", parse_mode=ParseMode.HTML)
         return
     media = message.video or message.document
     if not media:
@@ -971,37 +1078,22 @@ async def handle_libadd(message: types.Message):
     body = (message.caption or "")[len("/libadd"):].strip()
     m = YOUTUBE_URL_REGEX.search(body)
     if not m:
-        await message.reply("Izohda YouTube havolasi kerak. Misol:\n<code>/libadd https://youtu.be/XXXXXXXXXXX own</code>",
-                            parse_mode=ParseMode.HTML)
+        # havola izohda yo'q: qadamma-qadam rejimga o'tamiz, video allaqachon bor
+        _libadd_state[message.from_user.id] = {"url": None, "media": (media.file_id, float(getattr(media, "duration", 0) or 0)), "ts": time.time()}
+        await message.reply(_libadd_prompt(_libadd_state[message.from_user.id]), parse_mode=ParseMode.HTML)
         return
     url = m.group(1)
     rest = body.replace(url, " ")
-    parts = [p.strip() for p in rest.split("|")]
+    parts = [x.strip() for x in rest.split("|")]
     words = parts[0].lower().split()
-    lic = next((w for w in words if w in lib.LICENSES), None)
-    gender = next((w for w in words if w in ("male", "female")), "male")
-    title = parts[1] if len(parts) > 1 and parts[1] else ""
+    title = parts[1] if len(parts) > 1 else ""
     credit = parts[2] if len(parts) > 2 and parts[2] else None
-    if len(parts) == 1:   # "|"siz yozilgan bo'lsa, qolgan so'zlar sarlavha
-        title = " ".join(w for w in rest.split() if w.lower() not in lib.LICENSES and w.lower() not in ("male", "female"))
-    if not title or not credit:
-        yt_title, yt_author = await asyncio.to_thread(_oembed, url)
-        title = title or yt_title or "Video"
-        credit = credit or yt_author or None
-    async with get_db_context() as db:
-        item = await lib.register_admin_item(db, url, gender, title, float(getattr(media, "duration", 0) or 0),
-                                             lic or "private", credit, media.file_id)
-    if lic:
-        link = f"https://t.me/{TELEGRAM_BOT_USERNAME}?start=v_{item.video_key}"
-        await message.reply(f"✅ #{item.id} <b>{esc(item.title[:80])}</b> [{item.license}] qo'shildi.\n\n"
-                            f"Kanal tugmasi havolasi:\n{link}", parse_mode=ParseMode.HTML, disable_web_page_preview=True)
-    else:
-        await message.reply(f"📥 #{item.id} <b>{esc(item.title[:80])}</b> saqlandi (hozircha yopiq).\n"
-                            "Bonus darslarga ochish uchun litsenziyani tanlang:", parse_mode=ParseMode.HTML,
-                            reply_markup=_lib_license_kb(item.id))
+    await _libadd_register(message, url, media.file_id, float(getattr(media, "duration", 0) or 0), words, title, credit)
 
 
 def setup_handlers(d: Dispatcher):
+    d.message.register(handle_libcancel_command, Command("bekor", "cancel"))
+    d.message.register(handle_libadd_step, _libadd_active)
     d.message.register(handle_start_command, CommandStart())
     d.message.register(handle_plans_command, Command("tarif", "tariflar", "plans"))
     d.message.register(handle_profile_command, Command("profil", "profile"))
@@ -1019,7 +1111,9 @@ def setup_handlers(d: Dispatcher):
     d.message.register(handle_libtuzat_command, Command("libtuzat"))
     d.callback_query.register(handle_library_callback, F.data.startswith("lib:"))
     d.message.register(handle_libadd, F.video | F.document, F.caption.regexp(r"(?i)^/libadd"))
-    d.callback_query.register(handle_libpub_callback, F.data.startswith("libpub:"))
+    d.message.register(handle_libadd_command, Command("libadd"))
+    d.callback_query.register(handle_libadm_callback, F.data == "libadm")
+    d.callback_query.register(handle_libnew_callback, F.data == "libnew")
     d.callback_query.register(handle_libset_callback, F.data.startswith("libset:"))
     d.callback_query.register(handle_history_bonus_callback, F.data == "history_bonus")
     from backend import tg_payments

@@ -15,12 +15,11 @@ KANALGA BIR TUGMADA:  kanalga_yubor.bat   (paketlar ro'yxati chiqadi, raqamini y
    Avval:  kanalga_yubor.bat --sinov  (faqat o'zingizga yuboradi, kanalga emas).
    .env ga:  POST_CHANNEL_ID=@kanal_nomi  (yoki -100...)  va botni o'sha kanalga admin qiling.
 
-BONUS DARS QO'SHISH (admin; kanal admini ham bo'ladi):
-   1) Eng oson: botda videoni dublyaj qiling (admin sifatida). U bonus darslarga AVTOMATIK qo'shiladi,
-      xohlamasangiz videoning ostidagi "Bonus darsdan olib tashlash" tugmasi bor.
-      Eski yopiq qolgan dublyajlar uchun:  /libtuzat
-   2) Tayyor video bor bo'lsa: uni botga yuboring (video yoki fayl), izohiga:  /libadd <youtube_havola>
-      (litsenziyani bot tugmalar bilan so'raydi; sarlavha va muallif YouTube'dan o'zi olinadi)
-   3) Ro'yxat va ochish/yopish:  /lib      Litsenziya qo'lda:  /libset <id> <own|cc|permission|private>
+BONUS DARS QO'SHISH (admin; kanal admini ham bo'ladi). Ochiq/yopiq/litsenziya yo'q: qo'shilgani darrov bonusda.
+   1) Eng oson: botda videoni dublyaj qiling. U bonus darslarga AVTOMATIK qo'shiladi.
+   2) Tayyor video bor bo'lsa:  /libadd  -> bot so'raydi: YouTube havolasi + tayyor video (tartibi farqsiz).
+      Yoki bir qadamda: videoni yuboring, izohiga  /libadd <youtube_havola>
+   3) O'chirish/yoqish: botda "Bonus" tugmasi (adminga har dars yonida "o'chirish" ko'rinadi) yoki /lib.
    Foydalanuvchilar: "Bonus" tugmasi yoki /top; olgan darslari: Videolarim > Bonus darslarim.
-   Bonus darslar tarjima limitidan ayirilmaydi.
+   Bonus darslar tarjima limitidan ayirilmaydi. Kanal tugmasi (start=v_<id>) shu videoni darrov beradi.
+   Eski bonusda ko'rinmay qolgan o'z dublyajlaringiz uchun:  /libtuzat

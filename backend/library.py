@@ -196,7 +196,7 @@ async def publish_admin_items(db: AsyncSession, admin_user_ids: List[int]) -> in
         LibraryItem.id.in_(set(ids)), LibraryItem.tg_file_id.isnot(None),
         (LibraryItem.license.is_(None)) | (LibraryItem.license == "private")))).scalars().all()
     for it in items:
-        it.license = "permission"
+        it.license = "own"
     if items:
         await db.commit()
     return len(items)

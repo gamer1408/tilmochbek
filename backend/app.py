@@ -1,5 +1,6 @@
 import os
 import re
+import html
 from pathlib import Path
 import uuid
 import time
@@ -412,20 +413,84 @@ async def admin_stats(db: AsyncSession = Depends(get_db)):
 
 
 
-@app.get("/d/{job_id}")
-async def download_dub(job_id: str, db: AsyncSession = Depends(get_db)):
-    """24 soatlik yuklab olish havolasi: video nomi bilan fayl sifatida beradi. Muddati o'tgan bo'lsa tushunarli sahifa."""
+async def _live_job(job_id: str, db: AsyncSession):
+    """(job, path) yoki (None, None): muddati o'tgan/yo'q bo'lsa."""
     if not re.fullmatch(r"[\w\-]{8,64}", job_id):
-        raise HTTPException(status_code=404, detail="Topilmadi")
+        return None, None
     job = (await db.execute(select(DubJob).where(DubJob.id == job_id, DubJob.status == "completed"))).scalar_one_or_none()
     path = Path(job.output_path) if job and job.output_path else None
     if not job or not path or not path.exists():
-        page = ("<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
-                "<title>Havola muddati tugagan</title><body style=\"font-family:system-ui;background:#EEEAE0;color:#121212;"
-                "display:grid;place-items:center;min-height:100vh;margin:0\"><div style='max-width:420px;padding:24px'>"
-                "<h2>⌛ Havola muddati tugagan</h2><p>Tayyor videolar 24 soat saqlanadi. Videoni qayta olish uchun "
-                f"<a href='https://t.me/{TELEGRAM_BOT_USERNAME}' style='color:#EF4B38'>@{TELEGRAM_BOT_USERNAME}</a> ga havolani yuboring.</p></div>")
-        return HTMLResponse(page, status_code=410)
+        return None, None
+    return job, path
+
+
+_PAGE_CSS = (
+    "*{box-sizing:border-box}body{margin:0;background:#EEEAE0;color:#121212;font:16px/1.5 Inter,system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;"
+    "-webkit-font-smoothing:antialiased}.w{max-width:760px;margin:0 auto;padding:18px 16px 40px}"
+    ".b{display:flex;align-items:center;gap:8px;font-weight:800;font-size:19px;letter-spacing:-.03em;text-decoration:none;color:inherit;margin-bottom:16px}"
+    ".b i{display:inline-block;width:26px;height:26px;background:#121212;border-radius:6px;position:relative}"
+    ".b i:after{content:'';position:absolute;left:11px;top:11px;width:5px;height:9px;background:#EF4B38}"
+    "h1{font-size:clamp(22px,5vw,32px);line-height:1.15;letter-spacing:-.02em;margin:0 0 14px;font-weight:800}"
+    "video{width:100%;border-radius:14px;background:#000;max-height:72vh;display:block}"
+    ".r{display:flex;gap:10px;flex-wrap:wrap;margin-top:14px}"
+    ".t{appearance:none;border:2px solid #121212;background:transparent;color:#121212;font:600 15px/1 Inter,system-ui,sans-serif;padding:14px 20px;border-radius:999px;"
+    "text-decoration:none;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;flex:1 1 150px}"
+    ".k{background:#121212;color:#EEEAE0}.e{background:#EF4B38;border-color:#EF4B38;color:#fff}"
+    ".n{color:rgba(18,18,18,.62);font-size:13px;margin:14px 2px 0}"
+)
+
+
+def _page(title: str, body: str, status: int = 200) -> HTMLResponse:
+    html_doc = (
+        "<!doctype html><html lang=uz><head><meta charset=utf-8>"
+        "<meta name=viewport content='width=device-width,initial-scale=1'><meta name=robots content='noindex,nofollow'>"
+        "<meta name=theme-color content='#EEEAE0'>"
+        f"<title>{html.escape(title)}</title><style>{_PAGE_CSS}</style></head><body><div class=w>"
+        f"<a class=b href='https://t.me/{TELEGRAM_BOT_USERNAME}'><i></i>tilmochbek</a>{body}</div></body></html>")
+    return HTMLResponse(html_doc, status_code=status, headers={"Cache-Control": "no-store"})
+
+
+@app.get("/d/{job_id}")
+async def watch_dub(job_id: str, db: AsyncSession = Depends(get_db)):
+    """Tayyor videoni brauzerda darrov ko'rish sahifasi (telefon ham): player + yuklab olish. Havola FILE_TTL_HOURS soat amal qiladi."""
+    job, path = await _live_job(job_id, db)
+    if not job:
+        return _page("Havola muddati tugagan",
+                     "<h1>Havola muddati tugagan</h1><p>Tayyor videolar "
+                     f"{int(FILE_TTL_HOURS)} soat saqlanadi. Videoni qayta olish uchun "
+                     f"<a href='https://t.me/{TELEGRAM_BOT_USERNAME}' style='color:#EF4B38'>@{TELEGRAM_BOT_USERNAME}</a> "
+                     "botiga YouTube havolasini yuboring.</p>", 410)
+    left = max(0.0, FILE_TTL_HOURS * 3600 - (time.time() - path.stat().st_mtime))
+    h, m = int(left // 3600), int(left % 3600 // 60)
+    title = html.escape(job.video_title or "Video")
+    body = (
+        f"<h1>{title}</h1>"
+        f"<video controls playsinline preload=metadata src='/d/{job_id}/video#t=0.001'></video>"
+        "<div class=r>"
+        f"<a class='t k' href='/d/{job_id}/file' download>Yuklab olish</a>"
+        "<button class='t' id=sh type=button style='display:none'>Ulashish</button>"
+        f"<a class='t e' href='https://t.me/{TELEGRAM_BOT_USERNAME}' target=_blank rel=noopener>Botga qaytish</a></div>"
+        f"<p class=n>Bu havola yana {h} soat {m} daqiqa ishlaydi, keyin video o'chiriladi.</p>"
+        "<script>var b=document.getElementById('sh');if(navigator.share){b.style.display='';"
+        "b.onclick=function(){navigator.share({title:document.title,url:location.href}).catch(function(){})}}</script>")
+    return _page(f"{job.video_title or 'Video'} | Tilmochbek", body)
+
+
+@app.get("/d/{job_id}/video")
+async def stream_dub(job_id: str, db: AsyncSession = Depends(get_db)):
+    """Player uchun oqim (Range qo'llab-quvvatlanadi: iPhone va seek uchun shart)."""
+    job, path = await _live_job(job_id, db)
+    if not job:
+        raise HTTPException(status_code=404, detail="Topilmadi")
+    return FileResponse(path, media_type="video/mp4", headers={"Cache-Control": "private, max-age=600"})
+
+
+@app.get("/d/{job_id}/file")
+async def download_dub(job_id: str, db: AsyncSession = Depends(get_db)):
+    """Faylni video nomi bilan yuklab berish."""
+    job, path = await _live_job(job_id, db)
+    if not job:
+        raise HTTPException(status_code=404, detail="Topilmadi")
     safe = re.sub(r"[^\w .,'()\-]", "", job.video_title or "video", flags=re.UNICODE).strip()[:80] or "video"
     return FileResponse(path, media_type="video/mp4", filename=f"{safe} (Tilmochbek).mp4",
                         headers={"Cache-Control": "private, max-age=600"})
