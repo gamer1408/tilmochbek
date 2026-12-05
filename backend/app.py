@@ -20,7 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, desc, func
 
 from backend.config import (
-    BASE_DIR, OUTPUT_DIR, GOOGLE_CLIENT_ID, TELEGRAM_BOT_USERNAME, PUBLIC_BASE_URL, ALLOWED_ORIGINS,
+    BASE_DIR, OUTPUT_DIR, TEMP_DIR, GOOGLE_CLIENT_ID, TELEGRAM_BOT_USERNAME, PUBLIC_BASE_URL, ALLOWED_ORIGINS,
     ADMIN_KEY, DEMO_LOGIN_ENABLED, PAYMENT_INFO, SUPPORT_CONTACT, FILE_TTL_HOURS,
 )
 from backend.models import User, DubJob, Recommendation, UserRecommendation
@@ -592,6 +592,30 @@ async def admin_rec_presign(db: AsyncSession = Depends(get_db)):
             break
     key = f"rec/{rid}.mp4"
     return {"id": rid, "key": key, "upload_url": await asyncio.to_thread(storage.presign_put, key), "content_type": "video/mp4"}
+
+
+@app.put("/api/admin/recommend/{rid}/upload", dependencies=[Depends(require_admin)])
+async def admin_rec_upload(rid: str, request: Request):
+    """Zaxira yo'l: kompyuter omborga to'g'ridan-to'g'ri ulana olmasa, video shu server orqali omborga yuklanadi."""
+    if not storage.enabled():
+        raise HTTPException(status_code=503, detail="Ombor (S3) sozlanmagan.")
+    if not _REC_RE.fullmatch(rid):
+        raise HTTPException(status_code=400, detail="ID noto'g'ri.")
+    tmp = TEMP_DIR / f"up_{rid}.mp4"
+    total = 0
+    try:
+        with open(tmp, "wb") as f:
+            async for chunk in request.stream():
+                total += len(chunk)
+                if total > 1_500_000_000:
+                    raise HTTPException(status_code=413, detail="Fayl juda katta.")
+                f.write(chunk)
+        if total < 10_000:
+            raise HTTPException(status_code=400, detail="Fayl bo'sh yoki to'liq kelmadi.")
+        await asyncio.to_thread(storage.upload_file, str(tmp), f"rec/{rid}.mp4")
+    finally:
+        tmp.unlink(missing_ok=True)
+    return {"ok": True, "size": total}
 
 
 @app.post("/api/admin/recommend", dependencies=[Depends(require_admin)])

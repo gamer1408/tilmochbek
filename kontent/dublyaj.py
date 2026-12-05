@@ -162,21 +162,38 @@ class _Prog:
         self.f.close()
 
 
-def upload(path: str, upload_url: str):
-    last = None
-    for attempt in range(1, 4):
-        body = _Prog(path)
-        try:
-            r = requests.put(upload_url, data=body, headers={"Content-Type": "video/mp4"}, timeout=(30, 3600))
-            if r.status_code in (200, 201, 204):
+def _put(url: str, path: str, headers: dict) -> str:
+    """Muvaffaqiyatli bo'lsa '' , aks holda xato matni. (connect timeout yuborish paytida ham amal qiladi: 120 s)"""
+    body = _Prog(path)
+    try:
+        r = requests.put(url, data=body, headers=headers, timeout=(120, 3600))
+        if r.status_code in (200, 201, 204):
+            return ""
+        return f"HTTP {r.status_code} {r.text[:200]}"
+    except Exception as e:
+        return str(e)[:200]
+    finally:
+        body.close()
+
+
+def upload(path: str, upload_url: str, rid: str = ""):
+    """1) omborga to'g'ridan-to'g'ri (tez), 2) bo'lmasa Railway serveri orqali (zaxira)."""
+    last = ""
+    for attempt in range(1, 3):
+        last = _put(upload_url, path, {"Content-Type": "video/mp4"})
+        if not last:
+            return
+        log(f"    to'g'ridan-to'g'ri yuklash {attempt}-urinish bajarilmadi: {last[:120]}")
+        time.sleep(4 * attempt)
+    if rid:
+        log("    Zaxira yo'l: video Railway serveri orqali yuklanmoqda...")
+        for attempt in range(1, 3):
+            last = _put(f"{_base()}/api/admin/recommend/{rid}/upload", path,
+                        {**_headers(), "Content-Type": "application/octet-stream"})
+            if not last:
                 return
-            last = f"HTTP {r.status_code} {r.text[:200]}"
-        except Exception as e:
-            last = str(e)[:200]
-        finally:
-            body.close()
-        log(f"    yuklash {attempt}-urinish bajarilmadi: {last}")
-        time.sleep(3)
+            log(f"    server orqali {attempt}-urinish bajarilmadi: {last[:120]}")
+            time.sleep(5 * attempt)
     raise RuntimeError(f"Omborga yuklab bo'lmadi: {last}")
 
 
@@ -213,7 +230,7 @@ def ensure(url: str, vid: str, meta: dict, segments=None, work: Path = None, gen
             segments = transcribe_url(url, work / "audio")
         out = dub_video(url, segments, work / "dub", gender)
         log(f"  Omborga yuklanmoqda ({os.path.getsize(out) / 1e6:.0f} MB)...")
-        upload(out, pre["upload_url"])
+        upload(out, pre["upload_url"], pre["id"])
         duration = float(meta.get("duration") or (segments[-1].get("end") if segments else 0) or 0)
         reg = api("POST", "/api/admin/recommend", json={
             "id": pre["id"], "video_key": vid, "title": meta.get("title") or "Video", "duration": duration,

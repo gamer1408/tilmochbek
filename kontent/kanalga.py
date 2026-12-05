@@ -34,7 +34,11 @@ SENT = ".yuborildi"
 
 
 def call(token, method, data=None, files=None):
-    r = requests.post(API.format(token=token, method=method), data=data or {}, files=files, timeout=90)
+    try:
+        r = requests.post(API.format(token=token, method=method), data=data or {}, files=files, timeout=90)
+    except requests.RequestException:
+        # xato matnida bot tokeni bo'ladi, shuning uchun uni chiqarmaymiz
+        raise RuntimeError("Telegram'ga ulanib bo'lmadi (internet yoki VPN/DNS muammosi). Ulanishni tekshirib, qayta urining.") from None
     try:
         j = r.json()
     except Exception:
