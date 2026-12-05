@@ -604,6 +604,13 @@ def build_pack(url: str, transcript_file: str = "", note: str = "", dub: bool = 
     meta = {"url": clean_url, "video_id": vid, "title": info.get("title", ""), "channel": info.get("channel", ""),
             "channel_url": info.get("channel_url", ""), "license": info.get("license", ""),
             "duration": info.get("duration", 0.0)}
+    if dub and os.getenv("DUBLYAJ", "1") != "0":
+        try:
+            import dublyaj
+            if not (out / "dublyaj.mp4").exists() and not dublyaj.find_existing(vid):
+                dublyaj.prefetch(clean_url, out / "_pre")   # video yuklab olish nutq tanishdan oldin/parallel boshlanadi
+        except Exception as e:
+            log(f"  (oldindan yuklash o'tkazib yuborildi: {str(e)[:80]})")
     segments = None
     if transcript_file:
         text = Path(transcript_file).read_text(encoding="utf-8")
@@ -618,21 +625,20 @@ def build_pack(url: str, transcript_file: str = "", note: str = "", dub: bool = 
         import shutil
         shutil.rmtree(work, ignore_errors=True)
     (out / "transkript.txt").write_text(text, encoding="utf-8")
+    meta["tavsiya_id"] = ""
+    dub_job = None
+    if dub and os.getenv("DUBLYAJ", "1") != "0":
+        import concurrent.futures as cf
+        pool = cf.ThreadPoolExecutor(max_workers=1)
+
+        def _dub():
+            import dublyaj
+            return dublyaj.ensure(clean_url, vid, dict(meta), segments, pack_dir=out)
+        log("  Dublyaj fonda boshlandi (kontent yozish bilan bir vaqtda)...")
+        dub_job = pool.submit(_dub)
     log("  3/4 Kontent yozilmoqda (LLM)...")
     data = generate_content(meta["title"], meta["channel"], meta["duration"], text)
-    meta["tavsiya_id"] = ""
-    if dub and os.getenv("DUBLYAJ", "1") != "0":
-        log("  Videoni o'zbekchaga dublyaj qilib, omborga saqlayman (bir necha daqiqa)...")
-        try:
-            import dublyaj
-            meta["tavsiya_id"] = dublyaj.ensure(clean_url, vid, meta, segments, pack_dir=out)
-        except Exception as e:
-            log(f"  (dublyaj bajarilmadi: {str(e)[:150]})")
-        if not meta["tavsiya_id"]:
-            log("  ESLATMA: tugma hozircha ishlamaydi. Keyin `kanalga_yubor.bat` o'zi qayta urinadi.")
-    log("  4/4 Fayllar yasalmoqda...")
-    (out / "reel_ssenariy.md").write_text(build_reel_md(data, meta), encoding="utf-8")
-    (out / "tg_post.md").write_text(build_tg_md(data, meta), encoding="utf-8")
+    log("  4/4 PDF va muqova yasalmoqda...")
     pdf_ok = render_pdf(build_pdf_html(data, meta), out / "xulosa.pdf")
     try:
         sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -641,6 +647,18 @@ def build_pack(url: str, transcript_file: str = "", note: str = "", dub: bool = 
         make_covers(c["sarlavha"], c.get("urgu", ""), c.get("teg", ""), out)
     except Exception as e:
         log(f"  (cover rasm yasalmadi: {str(e)[:100]})")
+    if dub_job is not None:
+        log("  Dublyaj tugashi kutilmoqda...")
+        try:
+            meta["tavsiya_id"] = dub_job.result()
+        except Exception as e:
+            log(f"  (dublyaj bajarilmadi: {str(e)[:150]})")
+        if not meta["tavsiya_id"]:
+            log("  ESLATMA: tugma hozircha ishlamaydi. Qayta urinish: kontent.bat <havola>")
+    import shutil as _sh
+    _sh.rmtree(out / "_pre", ignore_errors=True)
+    (out / "reel_ssenariy.md").write_text(build_reel_md(data, meta), encoding="utf-8")
+    (out / "tg_post.md").write_text(build_tg_md(data, meta), encoding="utf-8")
     (out / "meta.json").write_text(json.dumps({"meta": meta, "kontent": data}, ensure_ascii=False, indent=2), encoding="utf-8")
     out = _finalize_dir(out, vid, meta, data)
     update_csv({

@@ -113,6 +113,7 @@ def resolve_rid(pack: Path, meta: dict, data: dict, sinov: bool) -> str:
 
 
 def send_pack(pack: Path, meta: dict, data: dict, token: str, chat, rid: str = "") -> dict:
+    send_pack.last_pdf_id = 0
     caption = tg_caption(data, meta)
     kb = json.dumps({"inline_keyboard": [[{"text": BUTTON_TEXT, "url": bot_link(meta["video_id"], "kanal", rid)}]]})
     cover = pack / "cover_post.png"
@@ -125,9 +126,26 @@ def send_pack(pack: Path, meta: dict, data: dict, token: str, chat, rid: str = "
     pdf = pack / "xulosa.pdf"
     if pdf.exists():
         with open(pdf, "rb") as f:
-            call(token, "sendDocument", {"chat_id": chat, "reply_to_message_id": msg["message_id"],
-                                          "caption": plain(data.get("pdf_reply", ""))[:1000]}, {"document": f})
+            dm = call(token, "sendDocument", {"chat_id": chat, "reply_to_message_id": msg["message_id"],
+                                              "caption": plain(data.get("pdf_reply", ""))[:1000]}, {"document": f})
+            send_pack.last_pdf_id = dm.get("message_id", 0)
     return msg
+
+
+def send_preview(pack: Path, meta: dict, data: dict, token: str, admin_chat, channel: str, rid: str = "") -> None:
+    """Postni AVVAL o'zingizga (botdan) yuboradi. Pastida tugma: «Kanalga yuborish» / «Yo'q».
+    Tugma bosilsa Railway'dagi bot shu xabarlarni kanalga ko'chiradi (fayllar qayta yuklanmaydi)."""
+    msg = send_pack(pack, meta, data, token, admin_chat, rid)
+    pdf_id = 0
+    # send_pack PDF ni reply qilib yuboradi; uning id sini topish uchun alohida qayd etamiz
+    pdf_id = getattr(send_pack, "last_pdf_id", 0)
+    cb = f"pub:{pdf_id}:{channel}"
+    if len(cb.encode()) > 64:
+        raise RuntimeError("POST_CHANNEL_ID juda uzun (tugma uchun 64 belgidan oshmasin).")
+    kb = json.dumps({"inline_keyboard": [[{"text": "✅ Kanalga yuborish", "callback_data": cb},
+                                          {"text": "❌ Yo'q", "callback_data": "pubx"}]]})
+    call(token, "sendMessage", {"chat_id": admin_chat, "reply_to_message_id": msg["message_id"],
+                                "text": f"Yuqoridagi post kanalga ({channel}) shunday chiqadi. Yoqdimi?", "reply_markup": kb})
 
 
 def main():

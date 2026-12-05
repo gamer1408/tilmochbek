@@ -114,6 +114,35 @@ def download_video(url: str, work: Path) -> str:
 
 
 # ----------------------------------------------------------------------------- dublyaj
+_PRE = {}
+
+
+def prefetch(url: str, work: Path):
+    """Videoni fonda yuklab qo'yadi (tarjima/ovoz sintezi paytida kutib o'tirmaslik uchun)."""
+    import threading
+    box = {"path": None, "err": None}
+    work = Path(work)
+
+    def run():
+        try:
+            box["path"] = download_video(url, work)
+        except Exception as e:  # keyin dub_video o'zi qayta urinadi
+            box["err"] = str(e)[:150]
+    t = threading.Thread(target=run, daemon=True)
+    box["thread"] = t
+    _PRE[url] = box
+    t.start()
+
+
+def _take_prefetched(url: str):
+    box = _PRE.pop(url, None)
+    if not box:
+        return None
+    box["thread"].join()
+    p = box.get("path")
+    return p if p and Path(p).exists() else None
+
+
 def dub_video(url: str, segments: list, work: Path, gender: str) -> str:
     from backend.pipeline.translator import translate_segments
     from backend.pipeline.synthesizer import synthesize_uzbek_speech
@@ -128,8 +157,12 @@ def dub_video(url: str, segments: list, work: Path, gender: str) -> str:
         raise RuntimeError("Tarjima sifati past (Gemini/Groq kalitlari ishlamayapti yoki limit tugagan). Birozdan keyin qayta urining.")
     log("  [dublyaj 2/4] O'zbekcha ovoz sintezlanmoqda...")
     synthesized = asyncio.run(synthesize_uzbek_speech(translated, work, gender))
-    log("  [dublyaj 3/4] Video yuklanmoqda...")
-    video = download_video(url, work)
+    video = _take_prefetched(url)
+    if video:
+        log("  [dublyaj 3/4] Video oldindan yuklangan.")
+    else:
+        log("  [dublyaj 3/4] Video yuklanmoqda...")
+        video = download_video(url, work)
     log("  [dublyaj 4/4] Ovoz va video birlashtirilmoqda...")
     out = work / "dublyaj.mp4"
     process_dubbed_video(video, synthesized, str(out), 0.08, 2.2, work)

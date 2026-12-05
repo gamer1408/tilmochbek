@@ -735,6 +735,46 @@ async def handle_history_callback(query: types.CallbackQuery):
     await safe_edit(query.message, text, parse_mode=ParseMode.HTML, reply_markup=kb)
 
 
+async def handle_publish_callback(query: types.CallbackQuery):
+    """Admin: kontent.bat yuborgan postni kanalga ko'chiradi (copyMessage: fayllar qayta yuklanmaydi)."""
+    if not await is_admin_user(query.bot, query.from_user.id):
+        await query.answer("Ruxsat yo'q", show_alert=True)
+        return
+    data = query.data or ""
+    if data == "pubx":
+        await query.answer("Yuborilmadi")
+        await safe_edit(query.message, "❌ Kanalga yuborilmadi.", reply_markup=InlineKeyboardMarkup(inline_keyboard=[]))
+        return
+    try:
+        _, pdf_id, channel = data.split(":", 2)
+        pdf_id = int(pdf_id)
+    except Exception:
+        await query.answer("Tugma buzuq", show_alert=True)
+        return
+    preview = query.message.reply_to_message
+    if not preview:
+        await query.answer("Post topilmadi", show_alert=True)
+        return
+    chat_id = query.message.chat.id
+    await safe_edit(query.message, "⏳ Kanalga yuborilmoqda...", reply_markup=InlineKeyboardMarkup(inline_keyboard=[]))
+    try:
+        target = int(channel) if channel.lstrip("-").isdigit() else channel
+        sent = await query.bot.copy_message(chat_id=target, from_chat_id=chat_id, message_id=preview.message_id,
+                                            reply_markup=preview.reply_markup)
+        if pdf_id:
+            try:
+                reply_kw = {"reply_parameters": types.ReplyParameters(message_id=sent.message_id)}
+            except AttributeError:
+                reply_kw = {"reply_to_message_id": sent.message_id}
+            await query.bot.copy_message(chat_id=target, from_chat_id=chat_id, message_id=pdf_id, **reply_kw)
+        await query.answer("Yuborildi")
+        await safe_edit(query.message, f"✅ Kanalga yuborildi ({channel}).", reply_markup=InlineKeyboardMarkup(inline_keyboard=[]))
+    except Exception as e:
+        logger.warning("publish failed: %s", e)
+        await query.answer()
+        await safe_edit(query.message, f"⚠️ Yuborib bo'lmadi: {str(e)[:200]}\nBot kanalda admin ekanini tekshiring.", reply_markup=InlineKeyboardMarkup(inline_keyboard=[]))
+
+
 async def handle_xarajat_command(message: types.Message):
     """Admin: /xarajat [kun] - LLM token sarfi va taxminiy narxi."""
     if not await is_admin_user(message.bot, message.from_user.id):
@@ -765,6 +805,7 @@ def setup_handlers(d: Dispatcher):
     d.message.register(handle_history_command, Command("tarix", "videolarim"))
     d.callback_query.register(handle_history_callback, F.data == "history")
     d.callback_query.register(handle_recs_callback, F.data.in_({"show_recs", "show_top"}))
+    d.callback_query.register(handle_publish_callback, F.data.startswith("pub:") | (F.data == "pubx"))
     d.message.register(handle_xarajat_command, Command("xarajat"))
     from backend import tg_payments
     tg_payments.register(d)
