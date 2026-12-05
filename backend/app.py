@@ -366,9 +366,20 @@ async def get_progress(job_id: str, sse: bool = False, request: Request = None):
 
 # --- ADMIN (protected by ADMIN_KEY) ---
 
+
 def require_admin(x_admin_key: Optional[str] = Header(None)):
     if not ADMIN_KEY or not x_admin_key or not hmac.compare_digest(x_admin_key, ADMIN_KEY):
         raise HTTPException(status_code=403, detail="Ruxsat yo'q.")
+
+@app.get("/api/admin/lesson/{video_key}", dependencies=[Depends(require_admin)])
+async def admin_lesson_exists(video_key: str, db: AsyncSession = Depends(get_db)):
+    """kanalga_yubor.bat uchun: botda shu videoning tayyor dars versiyasi bormi."""
+    from backend import library as lib
+    if not re.fullmatch(r"[\w\-]{6,40}", video_key):
+        raise HTTPException(status_code=400, detail="Noto'g'ri ID")
+    item = await lib.lesson_for(db, f"https://www.youtube.com/watch?v={video_key}")
+    return {"exists": bool(item), "public": bool(item and item.is_public)}
+
 
 
 @app.post("/api/admin/activate", dependencies=[Depends(require_admin)])

@@ -239,12 +239,12 @@ async def handle_start_command(message: types.Message):
         # admin shu videoning tayyor darsini ochgan bo'lsa: salomlashuvsiz darrov bonus dars sifatida beramiz (limitdan ayirilmaydi)
         try:
             async with get_db_context() as db:
-                lesson = await lib.public_item_for(db, url)
+                lesson = await lib.lesson_for(db, url)
                 lesson_id = lesson.id if lesson else None
         except Exception as e:
             logger.warning(f"lesson lookup failed: {e}")
             lesson_id = None
-        if lesson_id and await _deliver_from_library(message, user, "", "", item_id=lesson_id):
+        if lesson_id and await _deliver_from_library(message, user, "", "", item_id=lesson_id, allow_private=True):
             return
     async with get_db_context() as db:
         usage = await get_usage(db, user)
@@ -540,8 +540,23 @@ async def process_job(chat_id: int, status_msg: types.Message, source: str, is_y
             if is_youtube:
                 item_id = await _remember_in_library(user, source, voice_gender, title, float(result.get("duration") or 0), sent)
                 if item_id and await is_admin_user(status_msg.bot, tg_id):
+                    auto = os.getenv("ADMIN_DUB_AUTO_PUBLIC", "1") != "0"
                     rows = list(kb.inline_keyboard) if kb else []
-                    rows.append([InlineKeyboardButton(text="🎁 Bonus darsga qo'shish", callback_data=f"libpub:{item_id}")])
+                    if auto:
+                        try:
+                            _, author = await asyncio.to_thread(_oembed, source)
+                            async with get_db_context() as db:
+                                await lib.set_license(db, item_id, "permission", author or None)
+                            rows.append([InlineKeyboardButton(text="🔒 Bonus darsdan olib tashlash", callback_data=f"libset:{item_id}:private")])
+                            await status_msg.bot.send_message(
+                                chat_id, "🎁 Bu dublyaj <b>bonus darslarga avtomatik qo'shildi</b>: kanaldagi «Butun darsni o'zbekcha eshit» "
+                                         "tugmasi shu videoni darrov beradi. Xohlamasangiz, videoning ostidagi 🔒 tugmani bosing.",
+                                parse_mode=ParseMode.HTML)
+                        except Exception as e:
+                            logger.warning(f"auto publish failed: {e}")
+                            auto = False
+                    if not auto:
+                        rows.append([InlineKeyboardButton(text="🎁 Bonus darsga qo'shish", callback_data=f"libpub:{item_id}")])
                     try:
                         await sent.edit_reply_markup(reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
                     except Exception as e:
@@ -610,7 +625,8 @@ async def _send_lib_file(msg: types.Message, file_id: str, caption: str):
             raise e1
 
 
-async def _deliver_from_library(msg: types.Message, user: User, url: str, gender: str, item_id: Optional[int] = None) -> bool:
+async def _deliver_from_library(msg: types.Message, user: User, url: str, gender: str, item_id: Optional[int] = None,
+                                allow_private: bool = False) -> bool:
     """Tayyor videoni bonus dars sifatida yuboradi. True = yuborildi (yoki foydalanuvchiga javob berildi).
     Bir marta olingan darsni qayta ko'rish bepul. Bonus tarjima limitidan ALOHIDA hisoblanadi."""
     try:
@@ -619,7 +635,7 @@ async def _deliver_from_library(msg: types.Message, user: User, url: str, gender
             if not item or not item.tg_file_id:
                 return False
             already = await lib.has_request(db, user.id, item.id, "bonus")
-            if item_id and not item.is_public and not already and not await lib.has_request(db, user.id, item.id):
+            if item_id and not allow_private and not item.is_public and not already and not await lib.has_request(db, user.id, item.id):
                 return False            # yopiq videoni faqat o'zi tayyorlatgan yoki oldin olgan odam ko'ra oladi
             used, limit = await lib.bonus_status(db, user)
             fid, iid, title = item.tg_file_id, item.id, item.title
@@ -897,6 +913,36 @@ async def handle_libset_callback(query: types.CallbackQuery):
     await safe_edit(query.message, text, parse_mode=ParseMode.HTML, disable_web_page_preview=True)
 
 
+async def _repair_admin_library(extra_tg_ids=()) -> int:
+    """Adminlar oldin dublyaj qilib, yopiq qolib ketgan videolarni bonus darsga ochadi (qayta ishga tushganda ham, /libtuzat da ham)."""
+    try:
+        tg_ids = set(ADMIN_TELEGRAM_IDS) | set(extra_tg_ids)
+        if not tg_ids:
+            return 0
+        async with get_db_context() as db:
+            uids = (await db.execute(select(User.id).where(User.telegram_id.in_(tg_ids)))).scalars().all()
+            return await lib.publish_admin_items(db, list(uids))
+    except Exception as e:
+        logger.warning(f"library repair failed: {e}")
+        return 0
+
+
+async def handle_libtuzat_command(message: types.Message):
+    """Admin: yopiq qolib ketgan o'z dublyajlaringizni bonus darslarga ochadi va holatni ko'rsatadi."""
+    if not await is_admin_user(message.bot, message.from_user.id):
+        return
+    n = await _repair_admin_library({message.from_user.id})
+    async with get_db_context() as db:
+        rows = await lib.recent_items(db, 12)
+    lines = [f"🔧 Tuzatildi: <b>{n}</b> ta video bonus darslarga ochildi.", "", "<b>Kutubxona holati</b>"]
+    for item, users_n in rows:
+        mark = "🟢 ochiq" if item.is_public else "⚪ yopiq"
+        have = "" if item.tg_file_id else " · fayl yo'q"
+        lines.append(f"{mark} #{item.id} {esc(item.title[:50])}{have}")
+    lines.append("\nBitta videoni yopish/ochish: /lib")
+    await message.answer("\n".join(lines), parse_mode=ParseMode.HTML)
+
+
 def _oembed(url: str) -> Tuple[str, str]:
     """YouTube sarlavhasi va kanal nomi (kalitsiz, oEmbed)."""
     import json
@@ -970,6 +1016,7 @@ def setup_handlers(d: Dispatcher):
     d.message.register(handle_lib_command, Command("lib"))
     d.message.register(handle_xarajat_command, Command("xarajat"))
     d.message.register(handle_libset_command, Command("libset"))
+    d.message.register(handle_libtuzat_command, Command("libtuzat"))
     d.callback_query.register(handle_library_callback, F.data.startswith("lib:"))
     d.message.register(handle_libadd, F.video | F.document, F.caption.regexp(r"(?i)^/libadd"))
     d.callback_query.register(handle_libpub_callback, F.data.startswith("libpub:"))
@@ -1010,6 +1057,7 @@ async def start_telegram_bot():
         except Exception as e:
             logger.warning(f"set_my_commands failed: {e}")
         logger.info(f"Starting Telegram bot polling (@{TELEGRAM_BOT_USERNAME})...")
+        asyncio.create_task(_repair_admin_library())
         bot_task = asyncio.create_task(dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types()))
     except Exception as e:
         logger.error(f"Failed to start Telegram bot: {e}")

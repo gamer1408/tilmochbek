@@ -171,3 +171,32 @@ async def received_items(db: AsyncSession, user_id: int, limit: int = 15) -> Lis
         return []
     items = {it.id: it for it in (await db.execute(select(LibraryItem).where(LibraryItem.id.in_(ids)))).scalars().all()}
     return [items[i] for i in ids if i in items and items[i].tg_file_id]
+
+
+async def lesson_for(db: AsyncSession, url: str) -> Optional[LibraryItem]:
+    """Kanal tugmasi uchun: shu videoning tayyor versiyasi. Ochiq (ommaviy) birinchi, keyin erkak ovozi.
+    Litsenziyasi yopiq bo'lsa ham tayyor dublyaj bor bo'lsa topiladi (havola bo'yicha so'rashda ham shunday ishlaydi)."""
+    rows = (await db.execute(
+        select(LibraryItem).where(LibraryItem.video_key == video_key(url), LibraryItem.tg_file_id.isnot(None)))).scalars().all()
+    if not rows:
+        return None
+    rows.sort(key=lambda i: (0 if i.is_public else 1, 0 if i.voice_gender == "male" else 1, -(i.id or 0)))
+    return rows[0]
+
+
+async def publish_admin_items(db: AsyncSession, admin_user_ids: List[int]) -> int:
+    """Adminlar o'zi dublyaj qilgan, lekin yopiq qolib ketgan videolarni bonus darsga ochadi. Nechta o'zgargani qaytadi."""
+    if not admin_user_ids:
+        return 0
+    ids = [r for r in (await db.execute(
+        select(LibraryRequest.item_id).where(LibraryRequest.user_id.in_(admin_user_ids), LibraryRequest.kind == "dub"))).scalars().all()]
+    if not ids:
+        return 0
+    items = (await db.execute(select(LibraryItem).where(
+        LibraryItem.id.in_(set(ids)), LibraryItem.tg_file_id.isnot(None),
+        (LibraryItem.license.is_(None)) | (LibraryItem.license == "private")))).scalars().all()
+    for it in items:
+        it.license = "permission"
+    if items:
+        await db.commit()
+    return len(items)

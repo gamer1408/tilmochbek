@@ -47,6 +47,29 @@ def video_id_of(url: str) -> str:
     return "u" + hashlib.sha1((url or "").encode()).hexdigest()[:10]
 
 
+def safe_name(title: str, fallback: str) -> str:
+    """Windows uchun yaroqli papka nomi: videoning o'z nomi (ID emas)."""
+    n = re.sub(r'[<>:"/\\|?*\x00-\x1f]', " ", title or "")
+    n = re.sub(r"\s+", " ", n).strip(" .")
+    return (n[:80].rstrip(" .") or fallback)
+
+
+def find_pack_dir(vid: str):
+    """Shu video uchun oldin yasalgan paket papkasi (nomi qanday bo'lmasin), bo'lmasa None."""
+    if not OUT_ROOT.exists():
+        return None
+    for d in OUT_ROOT.iterdir():
+        mj = d / "meta.json"
+        if d.is_dir() and mj.exists():
+            try:
+                if json.loads(mj.read_text(encoding="utf-8")).get("meta", {}).get("video_id") == vid:
+                    return d
+            except Exception:
+                pass
+    old = OUT_ROOT / vid
+    return old if old.is_dir() else None
+
+
 def mmss_to_sec(t: str) -> int:
     parts = [int(p) for p in re.findall(r"\d+", t or "")][:3]
     sec = 0
@@ -539,9 +562,39 @@ def license_hint(lic: str) -> str:
 
 
 # ----------------------------------------------------------------------------- asosiy
+def _finalize_dir(out: Path, vid: str, meta: dict, data: dict) -> Path:
+    """Paket papkasini videoning o'z nomiga o'tkazadi (ID emas). Band bo'lsa (2), (3)... qo'shadi."""
+    base = safe_name(meta.get("title") or data.get("sarlavha"), vid)
+    target, n = OUT_ROOT / base, 2
+    while target.exists() and target.resolve() != out.resolve():
+        other = target / "meta.json"
+        try:
+            same = other.exists() and json.loads(other.read_text(encoding="utf-8")).get("meta", {}).get("video_id") == vid
+        except Exception:
+            same = False
+        if same:
+            break
+        target = OUT_ROOT / f"{base} ({n})"
+        n += 1
+    if target.resolve() == out.resolve():
+        return out
+    try:
+        if target.exists():                      # xuddi shu video qayta yasalgan: eskisini almashtiramiz
+            import shutil
+            for f in out.iterdir():
+                shutil.copy2(f, target / f.name)
+            shutil.rmtree(out, ignore_errors=True)
+        else:
+            out.rename(target)
+        return target
+    except Exception as e:
+        log(f"  (papkani qayta nomlab bo'lmadi: {str(e)[:80]})")
+        return out
+
+
 def build_pack(url: str, transcript_file: str = "", note: str = "") -> Path:
     vid = video_id_of(url)
-    out = OUT_ROOT / vid
+    out = find_pack_dir(vid) or (OUT_ROOT / vid)      # ishlash vaqtida vaqtincha shu papka; oxirida o'z nomiga o'tadi
     out.mkdir(parents=True, exist_ok=True)
     log(f"\n== {url}")
     info = fetch_info(url)
@@ -576,6 +629,7 @@ def build_pack(url: str, transcript_file: str = "", note: str = "") -> Path:
     except Exception as e:
         log(f"  (cover rasm yasalmadi: {str(e)[:100]})")
     (out / "meta.json").write_text(json.dumps({"meta": meta, "kontent": data}, ensure_ascii=False, indent=2), encoding="utf-8")
+    out = _finalize_dir(out, vid, meta, data)
     update_csv({
         "sana": datetime.date.today().isoformat(), "video_id": vid, "sarlavha_uz": data["sarlavha"],
         "asl_sarlavha": meta["title"], "kanal": meta["channel"], "havola": url,

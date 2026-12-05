@@ -2,9 +2,9 @@
 """Tayyor kontent paketini Telegram kanalga BIR TUGMADA joylaydi:
    rasm (cover_post.png) + post matni + «Butun darsni o'zbekcha eshit» tugmasi, ostiga reply qilib xulosa.pdf.
 
-Ishlatish:   kanalga_yubor.bat            (eng oxirgi paket)
-             kanalga_yubor.bat <video_id>  (aniq paket)
-             kanalga_yubor.bat --sinov     (kanalga EMAS, faqat o'zingizga: ko'rib chiqish uchun)
+Ishlatish:   kanalga_yubor.bat              (paketlar ro'yxati chiqadi, raqamini yozasiz)
+             kanalga_yubor.bat 2            (2-raqamli paket)
+             kanalga_yubor.bat --sinov      (kanalga EMAS, faqat o'zingizga: ko'rib chiqish uchun)
 
 Sozlama (.env):  TELEGRAM_BOT_TOKEN (bor), POST_CHANNEL_ID  (@kanal_nomi yoki -100...; bot kanalda admin bo'lishi kerak).
 POST_CHANNEL_ID bo'lmasa yoki --sinov: post ADMIN_TELEGRAM_IDS dagi birinchi odamning botdagi chatiga yuboriladi
@@ -12,6 +12,7 @@ POST_CHANNEL_ID bo'lmasa yoki --sinov: post ADMIN_TELEGRAM_IDS dagi birinchi oda
 import os
 import sys
 import json
+import time
 import argparse
 from pathlib import Path
 
@@ -28,6 +29,7 @@ import requests
 from kontent_paketi import OUT_ROOT, bot_link, tg_caption, plain, BUTTON_TEXT
 
 API = "https://api.telegram.org/bot{token}/{method}"
+SENT = ".yuborildi"
 
 
 def call(token, method, data=None, files=None):
@@ -41,16 +43,69 @@ def call(token, method, data=None, files=None):
     return j["result"]
 
 
-def latest_pack() -> Path:
-    packs = [p for p in OUT_ROOT.iterdir() if p.is_dir() and (p / "meta.json").exists()]
-    if not packs:
-        raise SystemExit(f"Paket topilmadi: {OUT_ROOT}. Avval kontent_paketi.bat ni ishlating.")
-    return max(packs, key=lambda p: (p / "meta.json").stat().st_mtime)
+def list_packs():
+    """[(papka, meta, kontent)] yangisi birinchi. Faqat meta.json bor papkalar."""
+    out = []
+    if not OUT_ROOT.exists():
+        return out
+    for p in OUT_ROOT.iterdir():
+        mj = p / "meta.json"
+        if p.is_dir() and mj.exists():
+            try:
+                j = json.loads(mj.read_text(encoding="utf-8"))
+                out.append((p, j["meta"], j["kontent"], mj.stat().st_mtime))
+            except Exception:
+                continue
+    out.sort(key=lambda x: x[3], reverse=True)
+    return [(p, m, k) for p, m, k, _ in out]
 
 
-def send_pack(pack: Path, token: str, chat) -> dict:
-    j = json.loads((pack / "meta.json").read_text(encoding="utf-8"))
-    meta, data = j["meta"], j["kontent"]
+def show(packs):
+    print("\nTayyor paketlar:\n")
+    for i, (p, m, k) in enumerate(packs, 1):
+        mark = ""
+        if (p / SENT).exists():
+            mark = "   [yuborilgan " + (p / SENT).read_text(encoding="utf-8").strip()[:16] + "]"
+        print(f"  {i}. {k.get('sarlavha', p.name)}{mark}")
+        print(f"     {p.name}")
+    print()
+
+
+def pick(packs, arg):
+    """arg: raqam(lar) 'vergul bilan', video id yoki nom bo'lagi. Bo'sh = 1."""
+    arg = (arg or "").strip()
+    if not arg:
+        return [packs[0]]
+    chosen = []
+    for part in [x.strip() for x in arg.split(",") if x.strip()]:
+        if part.isdigit() and 1 <= int(part) <= len(packs):
+            chosen.append(packs[int(part) - 1])
+            continue
+        low = part.lower()
+        hit = next((x for x in packs if x[1].get("video_id") == part or low in x[0].name.lower()
+                    or low in str(x[2].get("sarlavha", "")).lower()), None)
+        if hit:
+            chosen.append(hit)
+        else:
+            print(f"  '{part}' topilmadi, o'tkazib yuborildi.")
+    return chosen
+
+
+def lesson_ready(vid):
+    """Botda shu videoning tayyor dars versiyasi bormi? True/False, bilib bo'lmasa None."""
+    base, key = os.getenv("PUBLIC_BASE_URL", "").strip().rstrip("/"), os.getenv("ADMIN_KEY", "").strip()
+    if not base.startswith("http") or not key:
+        return None
+    try:
+        r = requests.get(f"{base}/api/admin/lesson/{vid}", headers={"X-Admin-Key": key}, timeout=12)
+        if r.status_code == 200:
+            return bool(r.json().get("exists"))
+    except Exception:
+        pass
+    return None
+
+
+def send_pack(pack: Path, meta: dict, data: dict, token: str, chat) -> dict:
     caption = tg_caption(data, meta)
     kb = json.dumps({"inline_keyboard": [[{"text": BUTTON_TEXT, "url": bot_link(meta["video_id"], "kanal")}]]})
     cover = pack / "cover_post.png"
@@ -70,31 +125,55 @@ def send_pack(pack: Path, token: str, chat) -> dict:
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("video_id", nargs="?")
+    ap.add_argument("tanlov", nargs="?", help="raqam, video id yoki nom bo'lagi")
     ap.add_argument("--sinov", action="store_true", help="kanalga emas, faqat o'zingizga yuboradi")
     a = ap.parse_args()
     token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
     if not token:
         raise SystemExit(".env da TELEGRAM_BOT_TOKEN yo'q.")
-    pack = (OUT_ROOT / a.video_id) if a.video_id else latest_pack()
-    if not (pack / "meta.json").exists():
-        raise SystemExit(f"Paket topilmadi: {pack}")
+    packs = list_packs()
+    if not packs:
+        raise SystemExit(f"Paket topilmadi: {OUT_ROOT}. Avval kontent_paketi.bat ni ishlating.")
+    if a.tanlov is None and sys.stdin.isatty():
+        show(packs)
+        chosen = pick(packs, input("Qaysi birini yuboramiz? (raqam, bir nechta bo'lsa vergul bilan; Enter = 1): "))
+    else:
+        chosen = pick(packs, a.tanlov)
+    if not chosen:
+        raise SystemExit("Hech narsa tanlanmadi.")
+
     admins = [x for x in os.getenv("ADMIN_TELEGRAM_IDS", "").replace(" ", "").split(",") if x.lstrip("-").isdigit()]
     channel = os.getenv("POST_CHANNEL_ID", "").strip()
     target = admins[0] if (a.sinov or not channel) and admins else channel
     if not target:
         raise SystemExit("POST_CHANNEL_ID ham, ADMIN_TELEGRAM_IDS ham yo'q (.env).")
     where = "sizning botdagi chatingizga (sinov)" if target in admins else f"kanalga {target}"
-    print(f"Paket: {pack.name} -> {where}")
-    try:
-        send_pack(pack, token, target)
-    except RuntimeError as e:
-        msg = str(e)
-        hint = ""
-        if "chat not found" in msg or "not enough rights" in msg or "Forbidden" in msg:
-            hint = "\nBotni kanalga ADMIN qiling (xabar yuborish huquqi bilan) yoki avval botga /start bosing."
-        raise SystemExit(f"Yuborilmadi: {msg}{hint}")
-    print("Tayyor. Telegramni oching.")
+
+    for pack, meta, data in chosen:
+        print(f"\n> {data.get('sarlavha', pack.name)}  ->  {where}")
+        ready = lesson_ready(meta["video_id"])
+        if ready is False and sys.stdin.isatty() and not a.sinov:
+            print("  DIQQAT: botda bu videoning tayyor o'zbekcha darsi hali yo'q.")
+            print("  Tugma bosilganda odam o'z limitidan ishlatib dublyaj qiladi.")
+            print(f"  Avval botga shu havolani yuborib dublyaj qiling (admin bo'lsangiz bonus darsga o'zi qo'shiladi):\n  {meta.get('url')}")
+            if input("  Baribir kanalga yuborilsinmi? (h/y): ").strip().lower() not in ("h", "ha", "y", "yes"):
+                print("  O'tkazib yuborildi.")
+                continue
+        elif ready:
+            print("  Botda tayyor dars bor: tugma darrov ishlaydi.")
+        try:
+            send_pack(pack, meta, data, token, target)
+        except RuntimeError as e:
+            msg = str(e)
+            hint = ""
+            if "chat not found" in msg or "not enough rights" in msg or "Forbidden" in msg:
+                hint = "\n  Botni kanalga ADMIN qiling (xabar yuborish huquqi bilan) yoki avval botga /start bosing."
+            print(f"  Yuborilmadi: {msg}{hint}")
+            continue
+        if not a.sinov:
+            (pack / SENT).write_text(time.strftime("%d.%m.%Y %H:%M"), encoding="utf-8")
+        print("  Tayyor.")
+    print("\nTelegramni oching.")
 
 
 if __name__ == "__main__":
