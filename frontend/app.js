@@ -221,6 +221,8 @@
   (async function init() {
     try { const r = await fetch("/api/config"); cfg = await r.json(); } catch (e) {}
     if (cfg.telegram_bot) $("botLink").href = "https://t.me/" + cfg.telegram_bot;
+    if (cfg.telegram_bot) $("partnerBtn").href = "https://t.me/" + cfg.telegram_bot + "?start=hamkor";
+    try { const w = await (await fetch("/api/partner/stats")).json(); if (w.waitlist) $("wlCount").textContent = "Hozir waitlistda: " + w.waitlist + " kishi"; } catch (e) {}
     renderPlans(); loadMe();
   })();
 })();

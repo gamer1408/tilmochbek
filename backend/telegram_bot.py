@@ -18,7 +18,7 @@ from backend.config import (
     TELEGRAM_BOT_TOKEN, TELEGRAM_BOT_USERNAME, TEMP_DIR, PUBLIC_BASE_URL, ADMIN_TELEGRAM_IDS,
     PAYMENT_INFO, SUPPORT_CONTACT, FILE_TTL_HOURS,
 )
-from backend.models import User, Recommendation, UserRecommendation
+from backend.models import User, Recommendation, UserRecommendation, PartnerWaitlist
 from backend import storage
 from backend.db import get_db_context
 from backend.service import execute_dubbing, friendly_error
@@ -102,7 +102,8 @@ def main_keyboard() -> InlineKeyboardMarkup:
         InlineKeyboardButton(text="💎 Tariflar", callback_data="show_plans"),
         InlineKeyboardButton(text="ℹ️ Qo'llanma", callback_data="show_help"),
     ], [InlineKeyboardButton(text="📂 Videolarim", callback_data="history"),
-        InlineKeyboardButton(text="⭐ Tavsiyalar", callback_data="show_recs")]]
+        InlineKeyboardButton(text="⭐ Tavsiyalar", callback_data="show_recs")],
+        [InlineKeyboardButton(text="🤝 Hamkorlik", callback_data="partner")]]
     if is_public_url(PUBLIC_BASE_URL):
         rows.insert(0, [InlineKeyboardButton(text="🌐 Veb-sayt", url=PUBLIC_BASE_URL)])
     return InlineKeyboardMarkup(inline_keyboard=rows)
@@ -151,6 +152,183 @@ async def get_or_create_telegram_user(tg_user: types.User, start_arg: Optional[s
         if referrer_id and referrer_id != new_user.id:
             await grant_referral_bonus(db, referrer_id)
         return new_user
+
+
+# ---------- hamkorlik (waitlist) ----------
+
+PARTNER_TEXT = (
+    "🤝 <b>Tilmochbek hamkorlik dasturi</b>\n\n"
+    "Auditoriyangizni xorijiy bilimlar bilan tanishtiring va har bir to'lovdan daromad oling.\n\n"
+    "💰 <b>Standart tariflardan 15%</b>, <b>Premium'dan 10%</b> (Premium tez kunda)\n"
+    "🔁 Mijoz qayta to'lasa, <b>12 oy davomida</b> har safar ulush olasiz\n"
+    "🎁 Havolangiz orqali kelganlarga birinchi xaridda <b>+2 bonus video</b>\n"
+    "🏆 50 ta to'lovchi mijozga yetganda <b>+100 000 so'm bonus</b>\n\n"
+    "<b>Misol:</b> oyiga 10 ta «Oylik» va 2 ta «VIP» → <b>~105 000 so'm</b>, mijozlar qolsa, har oy.\n\n"
+    "💳 Balans 50 000 so'mdan oshsa, har dushanba kartangizga.\n\n"
+    "⏳ Dastur tez orada ochiladi. Hozir waitlistga qo'shiling: birinchi hamkorlar boshqalardan oldin "
+    "ulanadi va eng yaxshi shartlarni oladi."
+)
+
+
+async def _waitlist_info(tg_id: int):
+    """(navbatdagi raqam yoki None, jami)."""
+    from sqlalchemy import func
+    async with get_db_context() as db:
+        total = (await db.execute(select(func.count(PartnerWaitlist.id)))).scalar() or 0
+        row = (await db.execute(select(PartnerWaitlist).where(PartnerWaitlist.telegram_id == tg_id))).scalar_one_or_none()
+        pos = None
+        if row:
+            pos = (await db.execute(select(func.count(PartnerWaitlist.id)).where(PartnerWaitlist.id <= row.id))).scalar()
+        return pos, int(total)
+
+
+async def _join_waitlist(tg_user: types.User, source: str = "bot"):
+    """Waitlistga qo'shadi (takror bosilsa qayta yozmaydi). Qaytaradi: (raqam, jami, yangimi)."""
+    pos, _ = await _waitlist_info(tg_user.id)
+    if pos:
+        async with get_db_context() as db:  # username o'zgargan bo'lsa yangilab qo'yamiz
+            row = (await db.execute(select(PartnerWaitlist).where(PartnerWaitlist.telegram_id == tg_user.id))).scalar_one_or_none()
+            if row and row.telegram_username != tg_user.username:
+                row.telegram_username = tg_user.username
+                await db.commit()
+        p, t = await _waitlist_info(tg_user.id)
+        return p, t, False
+    user = await get_or_create_telegram_user(tg_user)
+    full_name = f"{tg_user.first_name or ''} {tg_user.last_name or ''}".strip()
+    async with get_db_context() as db:
+        db.add(PartnerWaitlist(telegram_id=tg_user.id, telegram_username=tg_user.username, full_name=full_name,
+                               language_code=getattr(tg_user, "language_code", None),
+                               is_premium=bool(getattr(tg_user, "is_premium", False)), user_id=user.id, source=source))
+        try:
+            await db.commit()
+        except Exception:
+            await db.rollback()  # bir vaqtda ikki marta bosilgan
+    p, t = await _waitlist_info(tg_user.id)
+    for aid in (ADMIN_TELEGRAM_IDS if bot else []):
+        try:
+            uname = f"@{tg_user.username}" if tg_user.username else "username yo'q"
+            await bot.send_message(aid, f"🤝 Yangi hamkor waitlistda: <a href=\"tg://user?id={tg_user.id}\">{esc(full_name) or 'profil'}</a> "
+                                        f"({esc(uname)}, id {tg_user.id}), manba: {source}. Jami: {t}\n"
+                                        f"To'liq ro'yxat: /waitlist", parse_mode=ParseMode.HTML)
+        except Exception:
+            pass
+    return p, t, True
+
+
+def _joined_text(pos: int, total: int) -> str:
+    return (
+        "🎉 <b>Siz hamkorlar waitlistiga qo'shildingiz!</b>\n\n"
+        f"🎟 Navbatdagi raqamingiz: <b>№{pos}</b>\n"
+        f"👥 Hozir waitlistda: <b>{total}</b> kishi\n\n"
+        "Dastur ochilishi bilan aynan shu botda sizga birinchilardan bo'lib xabar beramiz va shaxsiy "
+        "hamkorlik havolangizni yuboramiz. Erta qo'shilganlar ulanishda ustunlikka ega bo'ladi.\n\n"
+        "Rahmat! 🤝"
+    )
+
+
+def partner_keyboard(pos: Optional[int]) -> InlineKeyboardMarkup:
+    first = (InlineKeyboardButton(text=f"✅ Waitlistdasiz · №{pos}", callback_data="partner_wl") if pos
+             else InlineKeyboardButton(text="📝 Waitlistga qo'shilish", callback_data="partner_wl"))
+    rows = [[first]]
+    if is_public_url(PUBLIC_BASE_URL):
+        rows.append([InlineKeyboardButton(text="🌐 Batafsil hisob-kitob", url=PUBLIC_BASE_URL.rstrip("/") + "/#hamkorlik")])
+    rows.append(back_row("home"))
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+async def handle_partner_callback(query: types.CallbackQuery):
+    pos, _ = await _waitlist_info(query.from_user.id)
+    await query.answer()
+    await safe_edit(query.message, PARTNER_TEXT, reply_markup=partner_keyboard(pos), parse_mode=ParseMode.HTML)
+
+
+async def handle_partner_join_callback(query: types.CallbackQuery):
+    pos, total, new = await _join_waitlist(query.from_user, "bot")
+    await query.answer("✅ Waitlistga qo'shildingiz!" if new else f"Siz allaqachon waitlistdasiz: №{pos}")
+    await safe_edit(query.message, _joined_text(pos, total), reply_markup=partner_keyboard(pos), parse_mode=ParseMode.HTML)
+
+
+async def handle_partner_command(message: types.Message):
+    pos, _ = await _waitlist_info(message.from_user.id)
+    await message.answer(PARTNER_TEXT, reply_markup=partner_keyboard(pos), parse_mode=ParseMode.HTML)
+
+
+async def build_waitlist_xlsx() -> Tuple[str, int]:
+    """Waitlistdagi har bir odamning to'liq ma'lumoti bilan Excel fayl. Qaytaradi: (fayl yo'li, soni)."""
+    import datetime as _dt
+    from sqlalchemy import func
+    from openpyxl import Workbook
+    from openpyxl.styles import Font, PatternFill, Alignment
+    from backend.models import DubJob
+    tz = _dt.timedelta(hours=5)  # Toshkent
+    async with get_db_context() as db:
+        rows = (await db.execute(select(PartnerWaitlist).order_by(PartnerWaitlist.id))).scalars().all()
+        data = []
+        for n, r in enumerate(rows, 1):
+            u = (await db.execute(select(User).where(User.telegram_id == r.telegram_id))).scalar_one_or_none()
+            jobs = invited = 0
+            ref_name = ""
+            if u:
+                jobs = (await db.execute(select(func.count(DubJob.id)).where(DubJob.user_id == u.id,
+                                                                            DubJob.status == "completed"))).scalar() or 0
+                invited = (await db.execute(select(func.count(User.id)).where(User.referred_by == u.id))).scalar() or 0
+                if u.referred_by:
+                    ru = (await db.execute(select(User).where(User.id == u.referred_by))).scalar_one_or_none()
+                    if ru:
+                        ref_name = f"{ru.full_name} (@{ru.telegram_username})" if ru.telegram_username else ru.full_name
+            link = f"https://t.me/{r.telegram_username}" if r.telegram_username else f"tg://user?id={r.telegram_id}"
+            data.append([
+                n, r.full_name or "", f"@{r.telegram_username}" if r.telegram_username else "", link, r.telegram_id,
+                r.language_code or "", "ha" if r.is_premium else "yo'q", r.source or "",
+                (r.created_at + tz).strftime("%Y-%m-%d %H:%M") if r.created_at else "",
+                (u.plan or "free") if u else "", (u.plan_expires_at + tz).strftime("%Y-%m-%d") if u and u.plan_expires_at else "",
+                (u.created_at + tz).strftime("%Y-%m-%d") if u and u.created_at else "",
+                jobs, round((u.total_dubbed_seconds or 0) / 60) if u else 0, invited, ref_name,
+            ])
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Hamkorlar waitlist"
+    head = ["№", "Ism", "Username", "Yozish havolasi", "Telegram ID", "Til", "Telegram Premium", "Manba",
+            "Qo'shilgan vaqt (Toshkent)", "Botdagi tarif", "Tarif tugashi", "Botga kirgan sana",
+            "Tarjima qilgan videolar", "Tarjima qilgan daqiqa", "Taklif qilgan odamlari", "Uni kim taklif qilgan"]
+    ws.append(head)
+    for c in ws[1]:
+        c.font = Font(bold=True, color="FFFFFF")
+        c.fill = PatternFill("solid", fgColor="121212")
+        c.alignment = Alignment(vertical="center", wrap_text=True)
+    for row in data:
+        ws.append(row)
+        cell = ws.cell(row=ws.max_row, column=4)
+        cell.hyperlink = row[3]
+        cell.font = Font(color="1F5FBF", underline="single")
+    for i, w in enumerate([5, 24, 18, 30, 14, 6, 10, 8, 18, 12, 12, 14, 12, 12, 12, 26], 1):
+        ws.column_dimensions[ws.cell(row=1, column=i).column_letter].width = w
+    ws.freeze_panes = "A2"
+    ws.auto_filter.ref = ws.dimensions
+    path = str(Path(TEMP_DIR) / f"hamkorlar_waitlist_{_dt.datetime.utcnow() + tz:%Y-%m-%d_%H-%M}.xlsx")
+    wb.save(path)
+    return path, len(data)
+
+
+async def handle_waitlist_admin(message: types.Message):
+    """Admin: /waitlist - hamkorlar navbati: qisqa ro'yxat + to'liq Excel fayl."""
+    if not await is_admin_user(message.bot, message.from_user.id):
+        return
+    path, total = await build_waitlist_xlsx()
+    async with get_db_context() as db:
+        rows = (await db.execute(select(PartnerWaitlist).order_by(PartnerWaitlist.id.desc()).limit(15))).scalars().all()
+    lines = [f"<b>🤝 Hamkorlar waitlisti: {total} kishi</b>", "Oxirgi 15 tasi:"]
+    for r in rows:
+        u = f"@{esc(r.telegram_username)}" if r.telegram_username else f'<a href="tg://user?id={r.telegram_id}">profil</a>'
+        lines.append(f"{r.id}. {esc(r.full_name or '')} · {u} · {r.source}")
+    await message.answer("\n".join(lines), parse_mode=ParseMode.HTML, disable_web_page_preview=True)
+    try:
+        await message.answer_document(FSInputFile(path), caption=f"📊 To'liq ro'yxat ({total} kishi): Excel'da oching.")
+    finally:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
 
 
 # ---------- commands ----------
@@ -225,6 +403,12 @@ async def handle_start_command(message: types.Message):
         # saytdagi "Sotib olish" tugmasi: foydalanuvchini tarif ekraniga olib boramiz
         await get_or_create_telegram_user(message.from_user)
         await handle_plans_command(message)
+        return
+    if arg0 == "hamkor":
+        # saytdagi «Waitlistga qo'shilish» tugmasi: darhol navbatga qo'shamiz va tugma bosilgan holatini ko'rsatamiz
+        pos, total, _new = await _join_waitlist(message.from_user, "sayt")
+        await message.answer(PARTNER_TEXT, parse_mode=ParseMode.HTML)
+        await message.answer(_joined_text(pos, total), reply_markup=partner_keyboard(pos), parse_mode=ParseMode.HTML)
         return
     if arg0.startswith("t_"):
         # kanaldagi «Butun darsni o'zbekcha eshit» tugmasi: t.me/bot?start=t_<tasodifiy ID>[__manba]
@@ -807,6 +991,10 @@ def setup_handlers(d: Dispatcher):
     d.callback_query.register(handle_recs_callback, F.data.in_({"show_recs", "show_top"}))
     d.callback_query.register(handle_publish_callback, F.data.startswith("pub:") | (F.data == "pubx"))
     d.message.register(handle_xarajat_command, Command("xarajat"))
+    d.message.register(handle_partner_command, Command("hamkor", "hamkorlik"))
+    d.message.register(handle_waitlist_admin, Command("waitlist"))
+    d.callback_query.register(handle_partner_callback, F.data == "partner")
+    d.callback_query.register(handle_partner_join_callback, F.data == "partner_wl")
     from backend import tg_payments
     tg_payments.register(d)
     d.callback_query.register(handle_login_callback, F.data.startswith("tgl:"))

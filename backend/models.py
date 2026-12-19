@@ -160,3 +160,18 @@ class UserRecommendation(Base):
     user_id = Column(Integer, nullable=False, index=True)
     rec_id = Column(String(16), nullable=False, index=True)
     created_at = Column(DateTime, default=datetime.datetime.utcnow, index=True)
+
+
+class PartnerWaitlist(Base):
+    """Hamkorlik dasturi navbati: bot yoki saytdagi «Waitlistga qo'shilish» tugmasini bosganlar."""
+    __tablename__ = "partner_waitlist"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    telegram_id = Column(BigInteger, unique=True, index=True, nullable=False)
+    telegram_username = Column(String(255), nullable=True)
+    full_name = Column(String(255), nullable=True)
+    language_code = Column(String(16), nullable=True)
+    is_premium = Column(Boolean, nullable=True)
+    user_id = Column(Integer, nullable=True)
+    source = Column(String(16), default="bot")  # bot | sayt
+    created_at = Column(DateTime, default=datetime.datetime.utcnow)

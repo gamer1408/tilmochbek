@@ -100,6 +100,18 @@ def run_sqlite_migrations():
                     logger.info(f"Added users.{col} column")
             conn.commit()
 
+        # partner_waitlist: keyin qo'shilgan ustunlar
+        cursor.execute("PRAGMA table_info(partner_waitlist);")
+        wl_cols = [row[1] for row in cursor.fetchall()]
+        if wl_cols:
+            for col, ddl in [
+                ("language_code", "ALTER TABLE partner_waitlist ADD COLUMN language_code VARCHAR(16)"),
+                ("is_premium", "ALTER TABLE partner_waitlist ADD COLUMN is_premium BOOLEAN"),
+            ]:
+                if col not in wl_cols:
+                    cursor.execute(ddl)
+            conn.commit()
+
         conn.close()
     except Exception as e:
         logger.warning(f"SQLite migration error: {e}", exc_info=True)

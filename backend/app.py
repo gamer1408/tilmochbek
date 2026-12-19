@@ -153,6 +153,14 @@ async def health():
     return {"status": "ok", "active_jobs": sum(1 for j in jobs.values() if j.get("status") in ("queued", "processing"))}
 
 
+@app.get("/api/partner/stats")
+async def partner_stats(db: AsyncSession = Depends(get_db)):
+    """Hamkorlar waitlistidagi odamlar soni (saytda ko'rsatiladi)."""
+    from backend.models import PartnerWaitlist
+    n = (await db.execute(select(func.count(PartnerWaitlist.id)))).scalar() or 0
+    return {"waitlist": int(n)}
+
+
 @app.get("/api/config")
 async def get_public_config():
     return {

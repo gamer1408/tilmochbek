@@ -158,3 +158,23 @@ h1 em{font-style:normal;color:var(--red)}
   .item .grp .btn{flex:1}
 }
 @media (prefers-reduced-motion:reduce){*{transition:none!important;scroll-behavior:auto!important}}
+
+/* hamkorlik */
+.partner .h3{font-size:21px;margin:34px 0 12px}
+.pgrid{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin:26px 0 8px}
+.pcard{background:var(--paper);border:2px solid var(--ink);border-radius:var(--r);padding:18px;box-shadow:5px 5px 0 var(--ink)}
+.pcard b{display:block;font-size:30px;line-height:1.1;color:var(--red)}
+.pcard span{display:block;margin-top:6px;color:var(--mute);font-size:14px}
+.plist{padding-left:20px;margin:0}
+.plist li{margin:8px 0}
+.tscroll{overflow-x:auto}
+.ptable{width:100%;border-collapse:collapse;background:var(--paper);border:2px solid var(--ink);border-radius:var(--r);overflow:hidden}
+.ptable th,.ptable td{text-align:left;padding:12px 14px;border-bottom:1px solid var(--line);white-space:nowrap}
+.ptable thead th{background:var(--ink);color:var(--bg);font-weight:600}
+.ptable tr.soon td{color:var(--mute)}
+.ptable i{font-style:normal;font-size:11px;font-weight:700;color:var(--red);text-transform:uppercase;margin-left:6px}
+.pcta{display:flex;gap:20px;align-items:center;justify-content:space-between;flex-wrap:wrap;margin-top:34px;background:var(--ink);color:var(--bg);border-radius:20px;padding:24px 26px}
+.pcta .h3{margin:0 0 6px}
+.pcta p{margin:0;color:rgba(238,234,224,.8)}
+.pcta .wlcount{margin-top:8px;color:var(--red);font-weight:600}
+@media (max-width:760px){.pgrid{grid-template-columns:repeat(2,1fr)}}
