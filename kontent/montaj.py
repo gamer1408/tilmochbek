@@ -141,7 +141,7 @@ def tts_text(text):
     return re.sub(r"(?<=[oOgG])['’ʼ]", "\u02bb", text).replace("'", "\u02bc")
 
 
-def make_voice(key, voice, text, cache: Path, ffprobe, silent=False):
+def make_voice(key, voice, text, cache: Path, ffprobe, silent=False, vs=None):
     """-> (mp3 yoki wav yo'li, davomiylik, [(so'z, t0, t1)])"""
     ws = words_of(text)
     if silent or not key:
@@ -152,11 +152,11 @@ def make_voice(key, voice, text, cache: Path, ffprobe, silent=False):
         step = d / max(1, len(ws))
         return wav, d, [(w[0], i * step, (i + 1) * step - 0.04) for i, w in enumerate(ws)]
     model_env = os.environ.get("ELEVENLABS_MODEL", "").strip()
-    h = hashlib.sha1(f"m4|{voice}|{model_env}|{text}".encode()).hexdigest()[:14]
+    h = hashlib.sha1(f"m4|{voice}|{model_env}|{json.dumps(vs, sort_keys=True)}|{text}".encode()).hexdigest()[:14]
     mp3, js = cache / f"{h}.mp3", cache / f"{h}.json"
     if not (mp3.exists() and js.exists()):
         sent = tts_text(text)
-        vs = {"stability": 0.5, "similarity_boost": 0.85, "style": 0.2, "speed": 1.05}
+        vs = vs or {"stability": 0.5, "similarity_boost": 0.85, "style": 0.2, "speed": 1.05}
         attempts = [(model_env, True), (model_env, False)] if model_env else [("eleven_v4", True), ("eleven_v3", False), ("eleven_multilingual_v2", False)]
         audio, align, err = None, None, ""
         for m, lang in attempts:
@@ -206,11 +206,26 @@ def make_voice(key, voice, text, cache: Path, ffprobe, silent=False):
 
 
 # ---------------------------------------------------------------- manba video
-def frames(ffmpeg, src, t0, dur, w, h, fps, cx=0.5):
-    """src dan t0 dan dur soniya, w*h ga kesilgan kadrlar (PIL.Image)."""
-    vf = f"fps={fps},scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h}:(iw-{w})*{cx}:(ih-{h})/2"
-    p = subprocess.Popen([ffmpeg, "-v", "error", "-ss", f"{t0:.2f}", "-t", f"{dur + 0.1:.2f}", "-i", str(src), "-an", "-vf", vf,
-                          "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+GRADE = ("eq=contrast=1.08:saturation=1.1:gamma=0.97:brightness=0.01,"
+         "colorbalance=rs=0.02:bs=-0.025:rh=0.02:bh=-0.02,unsharp=5:5:0.55:5:5:0.0")
+
+
+def frames(ffmpeg, src, t0, dur, w, h, fps, cx=0.5, rect=None, contain=False):
+    """src dan t0 dan dur soniya, w*h ga kesilgan kadrlar (PIL.Image).
+    rect=[x,y,w,h] (0..1 ulushlar): avval shu to'g'ri to'rtburchak kesib olinadi. contain=True: butun kadr, orqasi xira fon."""
+    pre = f"fps={fps},hqdn3d=1.0:1.0:3:3"
+    if rect:
+        pre += f",crop=iw*{rect[2]}:ih*{rect[3]}:iw*{rect[0]}:ih*{rect[1]}"
+    if contain:
+        fc = (f"[0:v]{pre},split[a][b];[a]scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},boxblur=28:4,eq=brightness=-0.28[bg];"
+              f"[b]scale={w}:{h}:force_original_aspect_ratio=decrease:flags=lanczos[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2,{GRADE}[o]")
+        extra = ["-filter_complex", fc, "-map", "[o]"]
+    else:
+        vf = (f"{pre},scale={w}:{h}:force_original_aspect_ratio=increase:flags=lanczos,"
+              f"crop={w}:{h}:(iw-{w})*{cx}:(ih-{h})/2,{GRADE}")
+        extra = ["-vf", vf]
+    p = subprocess.Popen([ffmpeg, "-v", "error", "-ss", f"{t0:.2f}", "-t", f"{dur + 0.1:.2f}", "-i", str(src), "-an"] + extra +
+                         ["-f", "rawvideo", "-pix_fmt", "rgb24", "-"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     n, last = w * h * 3, None
     try:
         while True:
@@ -225,6 +240,21 @@ def frames(ffmpeg, src, t0, dur, w, h, fps, cx=0.5):
         p.wait()
     while True:
         yield last if last is not None else Image.new("RGB", (w, h), (30, 30, 30))
+
+
+def parts_frames(ffmpeg, src, parts, dur, w, h, fps):
+    """Bir sahna uchun bir nechta parcha ketma-ket. parcha: {"t":[a,b], "kesim":[x,y,w,h], "cx":0.5, "sigdir":bool, "uz":soniya}"""
+    n = int(math.ceil(dur * fps))
+    wts = [float(p.get("uz") or (p["t"][1] - p["t"][0])) for p in parts]
+    tot = sum(wts)
+    lens = [max(1, int(round(n * x / tot))) for x in wts]
+    lens[-1] = max(1, n - sum(lens[:-1]))
+    for p, ln in zip(parts, lens):
+        g = frames(ffmpeg, src, float(p["t"][0]), ln / fps, w, h, fps, float(p.get("cx", 0.5)), p.get("kesim"), bool(p.get("sigdir")))
+        for _ in range(ln):
+            yield next(g)
+    while True:
+        yield Image.new("RGB", (w, h), (20, 20, 20))
 
 
 # ---------------------------------------------------------------- chizish
@@ -414,7 +444,31 @@ def viz_royxat(d, u, t, dur, p, th):
         txt(d, (x + 100, cy), s, f, th["ink"], "lm")
 
 
-VIZ = {"sarlavha": viz_sarlavha, "raqam": viz_raqam, "taqvim": viz_taqvim, "halqa": viz_halqa, "rad": viz_rad, "royxat": viz_royxat}
+def viz_osish(d, u, t, dur, p, th):
+    items = p.get("elementlar") or []
+    n = len(items)
+    gap = min(215, (VIZ_H - 80) // max(1, n))
+    y0 = 50 + (VIZ_H - 50 - gap * n) / 2
+    mx = max(float(x.get("qiymat", 1)) for x in items) or 1
+    for i, it in enumerate(items):
+        k = ease((t - 0.55 * i) / 0.5)
+        if k <= 0:
+            continue
+        last = i == n - 1
+        y = y0 + i * gap + (1 - k) * 40
+        col = th["red"] if last else th["ink"]
+        d.text((60, y), it.get("belgi", ""), font=font(F_S, 38), fill=th["mute"], anchor="la")
+        val = float(it.get("qiymat", 0)) * ease((t - 0.55 * i) / 0.9)
+        s = f"{int(val):,}".replace(",", " ") + " " + it.get("birlik", "$")
+        d.text((60, y + 46), s, font=fit_font(F_X, s, 84, CW - 120), fill=col, anchor="la")
+        w = (CW - 120) * (float(it.get("qiymat", 1)) / mx) ** 0.35 * ease((t - 0.55 * i) / 0.9)
+        d.rounded_rectangle([60, y + 150, CW - 60, y + 164], 7, fill=th["card2"])
+        d.rounded_rectangle([60, y + 150, 60 + max(14, w), y + 164], 7, fill=th["red"] if last else th["mute"])
+        if it.get("izoh"):
+            d.text((CW - 60, y + 4), it["izoh"], font=font(F_I, 38), fill=th["mute"], anchor="ra")
+
+
+VIZ = {"sarlavha": viz_sarlavha, "raqam": viz_raqam, "taqvim": viz_taqvim, "halqa": viz_halqa, "rad": viz_rad, "royxat": viz_royxat, "osish": viz_osish}
 
 
 # --- subtitr
@@ -548,6 +602,19 @@ def end_frame(lay, t, kanal):
     return im
 
 
+_VIG = []
+
+
+def vignette():
+    if not _VIG:
+        g = Image.radial_gradient("L").resize((CW * 2, CHHEIGHT * 2)).crop((CW // 2, CHHEIGHT // 2, CW // 2 + CW, CHHEIGHT // 2 + CHHEIGHT))
+        g = g.point(lambda v: max(0, v - 120) * 1.0)
+        v = Image.new("RGBA", (CW, CHHEIGHT), (0, 0, 0, 0))
+        v.putalpha(g)
+        _VIG.append(v)
+    return _VIG[0]
+
+
 def render_scene(lay, sc, idx, total_n, t_start, total, fps, ffmpeg, src, out_mp4, th):
     dur = sc["dur"]
     n = int(math.ceil(dur * fps))
@@ -560,7 +627,10 @@ def render_scene(lay, sc, idx, total_n, t_start, total, fps, ffmpeg, src, out_mp
     bgen = frames(ffmpeg, src, t0, dur, BW, BH, fps, cx)
     viz = sc.get("viz") or {"tur": "klip"}
     is_clip = viz.get("tur") == "klip"
-    agen = frames(ffmpeg, src, t0, dur, CW, CHHEIGHT, fps, cx) if is_clip else None
+    if is_clip and sc.get("parchalar"):
+        agen = parts_frames(ffmpeg, src, sc["parchalar"], dur, CW, CHHEIGHT, fps)
+    else:
+        agen = frames(ffmpeg, src, t0, dur, CW, CHHEIGHT, fps, cx) if is_clip else None
     words = sc["words"]
     try:
         for i in range(n):
@@ -573,6 +643,7 @@ def render_scene(lay, sc, idx, total_n, t_start, total, fps, ffmpeg, src, out_mp
                     w2, h2 = int(CW * z), int(CHHEIGHT * z)
                     af = af.resize((w2, h2), Image.BILINEAR).crop(((w2 - CW) // 2, (h2 - CHHEIGHT) // 2, (w2 - CW) // 2 + CW, (h2 - CHHEIGHT) // 2 + CHHEIGHT))
                 aimg = af.convert("RGBA")
+                aimg.alpha_composite(vignette())
                 sc_ = Image.new("L", (1, CHHEIGHT), 0)
                 for y in range(CHHEIGHT):
                     sc_.putpixel((0, y), int(max(0, (y - 640) / 520) * 200))
@@ -602,6 +673,92 @@ def render_scene(lay, sc, idx, total_n, t_start, total, fps, ffmpeg, src, out_mp
         sys.exit("kodlashda xato: " + err[-500:])
 
 
+
+# ---------------------------------------------------------------- «faqat o'zbekcha» (to'liq ekran) rejimi
+class SD:
+    """ImageDraw o'rami: virtual (kichik) koordinatalarni S marta kattalashtirib chizadi."""
+    def __init__(self, img, S):
+        self.d, self.S = ImageDraw.Draw(img), S
+
+    def _p(self, xy):
+        if isinstance(xy[0], (tuple, list)):
+            return [(a * self.S, b * self.S) for a, b in xy]
+        return [v * self.S for v in xy]
+
+    def text(self, xy, s, font=None, fill=None, anchor=None, **kw):
+        f = ImageFont.truetype(font.path, int(font.size * self.S)) if font is not None else None
+        self.d.text(self._p(xy), s, font=f, fill=fill, anchor=anchor)
+
+    def line(self, xy, fill=None, width=1, **kw):
+        self.d.line(self._p(xy), fill=fill, width=max(1, int(width * self.S)))
+
+    def ellipse(self, xy, fill=None, **kw):
+        self.d.ellipse(self._p(xy), fill=fill)
+
+    def rounded_rectangle(self, xy, radius=0, fill=None, **kw):
+        self.d.rounded_rectangle(self._p(xy), radius * self.S, fill=fill)
+
+
+SOLO_S = 1.5
+SOLO_CARD = (40, 190, 1000, 1160)   # real px: x, y, w, h
+
+
+def render_scene_solo(lay, sc, idx, total_n, t_start, total, fps, ffmpeg, src, out_mp4, th):
+    global CW, VIZ_H
+    S = SOLO_S
+    X, Y, WW, HH = SOLO_CARD
+    CW, VIZ_H = int(WW / S), int(HH / S)
+    dur = sc["dur"]
+    n = int(math.ceil(dur * fps))
+    enc = subprocess.Popen([ffmpeg, "-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{W}x{H}", "-r", str(fps), "-i", "-",
+                            "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "17", "-pix_fmt", "yuv420p", str(out_mp4)],
+                           stdin=subprocess.PIPE, stderr=subprocess.PIPE)
+    mask = rr_mask(WW, HH, 60)
+    sh, pad = shadow_img(WW, HH, 60, th, 40, 120)
+    viz = sc.get("viz") or {"tur": "klip"}
+    is_clip = viz.get("tur") == "klip"
+    clip = sc.get("klip") or [0, dur]
+    agen = None
+    if is_clip:
+        parts = sc.get("parchalar") or [{"t": [clip[0], clip[0] + dur]}]
+        parts = [dict(p, sigdir=True) if p.get("kesim") and p["kesim"][2] / p["kesim"][3] * 1.778 < 0.62 else p for p in parts]
+        agen = parts_frames(ffmpeg, src, parts, dur, WW, HH, fps)
+    words = sc["words"]
+    try:
+        for i in range(n):
+            t = i / fps
+            im = lay.bg.copy().convert("RGBA")
+            ky = Y - int(6 * math.sin(2 * math.pi * t / 3.2))
+            im.alpha_composite(sh, (X - pad, ky - pad + 22))
+            if is_clip:
+                card = next(agen).convert("RGBA")
+            else:
+                card = Image.new("RGBA", (WW, HH), th["card"] + (255,))
+                fn = VIZ.get(viz.get("tur"), viz_sarlavha)
+                fn(SD(card, S), t / dur, t, dur, viz, th)
+            im.paste(card, (X, ky), mask)
+            sd = SD(im, S)
+            gt = t_start + t
+            im2 = ImageDraw.Draw(im)
+            # yuqori qism: progress, brend
+            im2.rounded_rectangle([60, 70, W - 60, 78], 4, fill=th["card2"])
+            im2.rounded_rectangle([60, 70, 60 + (W - 120) * min(1, gt / total), 78], 4, fill=th["red"])
+            im2.ellipse([60, 118, 82, 140], fill=th["red"])
+            im2.text((96, 129), "Tilmochbek  ·  O'zbekcha", font=font(F_X, 44), fill=th["ink"], anchor="lm")
+            # subtitr kartadan pastda
+            draw_caption(sd, t, words, th, 1465 / S, cw=W / S, onvideo=False)
+            # pastki yozuvlar
+            if lay.credit:
+                im2.text((W / 2, 1650), lay.credit, font=font(F_M, 28), fill=th["mute"], anchor="mm")
+            enc.stdin.write(im.convert("RGB").tobytes())
+    finally:
+        enc.stdin.close()
+        err = enc.stderr.read().decode(errors="replace")
+        enc.wait()
+    if enc.returncode != 0:
+        sys.exit("kodlashda xato: " + err[-500:])
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("spec", nargs="?", default="")
@@ -613,6 +770,8 @@ def main():
     ap.add_argument("--chiqish", default="")
     ap.add_argument("--faqat-ovoz", action="store_true", help="faqat ovozni yozib keshlaydi (video yuklamaydi)")
     ap.add_argument("--manba", default="", help="tayyor video fayl (yuklamasdan)")
+    ap.add_argument("--faqat-yuklash", action="store_true", help="faqat asl videoni paket papkasiga yuklaydi (manba.mp4)")
+    ap.add_argument("--yolgiz", action="store_true", help="faqat «O'zbekcha» kartasi, butun ekranda (Asl video kartasi yo'q)")
     ap.add_argument("--toza", action="store_true", help="oraliq sahna fayllarini qayta chizish")
     a = ap.parse_args()
     if a.hammasi:
@@ -621,8 +780,12 @@ def main():
         if not specs:
             sys.exit(f"Ssenariy topilmadi: {base}\\*\\reels\\*.json")
         for sp in specs:
-            nm = json.loads(sp.read_text(encoding="utf-8")).get("nom") or sp.stem
-            if (out_dir() / f"{nm}.mp4").exists() and not a.toza:
+            sj = json.loads(sp.read_text(encoding="utf-8"))
+            nm = (sj.get("nom") or sp.stem) + ("_ozbekcha" if (a.yolgiz or sj.get("rejim") == "yolgiz") else "")
+            if a.faqat_yuklash and (sp.parent.parent / "manba.mp4").exists():
+                print(f"Video bor: {sp.parent.parent.name}")
+                continue
+            if not a.faqat_yuklash and (out_dir() / f"{nm}.mp4").exists() and not a.toza:
                 print(f"Tayyor, o'tkazib yuborildi: {nm}")
                 continue
             print("=" * 60, "\n", sp.parent.parent.name, "/", sp.name)
@@ -631,6 +794,8 @@ def main():
                 cmd += ["--tema", a.tema]
             if a.ovozsiz:
                 cmd.append("--ovozsiz")
+            if a.faqat_yuklash:
+                cmd.append("--faqat-yuklash")
             r = subprocess.run(cmd)
             if r.returncode != 0:
                 print("  ! bajarilmadi:", sp.name)
@@ -639,6 +804,8 @@ def main():
         ap.error("ssenariy fayli yoki --hammasi kerak")
     spec_p = Path(a.spec).resolve()
     spec = json.loads(spec_p.read_text(encoding="utf-8"))
+    if spec.get("rejim") == "yolgiz":
+        a.yolgiz = True
     th = THEMES[a.tema or spec.get("tema", "dark")]
     name = spec.get("nom") or spec_p.stem
     work = spec_p.parent / f"_{spec_p.stem}_ish"
@@ -648,8 +815,12 @@ def main():
     ffmpeg, ffprobe = find_tool("ffmpeg"), find_tool("ffprobe")
     # manba
     src = a.manba or spec.get("manba") or ""
+    pack_dir = spec_p.parent.parent
+    for cand in (pack_dir / "manba.mp4", work / "manba.mp4"):
+        if (not src or not Path(src).exists()) and cand.exists():
+            src = str(cand)
     if not a.faqat_ovoz and (not src or not Path(src).exists()):
-        src = str(work / "manba.mp4")
+        src = str(pack_dir / "manba.mp4")
         if not Path(src).exists():
             url = spec.get("url")
             if not url:
@@ -660,6 +831,9 @@ def main():
             got = dublyaj.download_video(url, work)
             if Path(got) != Path(src):
                 shutil.copy(got, src)
+    if a.faqat_yuklash:
+        print("Asl video tayyor:", src, f"({Path(src).stat().st_size/1e6:.0f} MB)")
+        return
     key = "" if a.ovozsiz else get_key()
     if not a.ovozsiz and not key:
         sys.exit("ElevenLabs kaliti topilmadi (.env da ELEVENLABS_API_KEY yoki sources\\brend\\elevenlabs_key.txt).")
@@ -669,7 +843,7 @@ def main():
     wavs = []
     for i, sc in enumerate(scenes):
         print(f"[{i+1}/{len(scenes)}] ovoz: {sc['matn'][:60]}")
-        mp3, d, w = make_voice(key, voice, sc["matn"], cache, ffprobe, silent=a.ovozsiz)
+        mp3, d, w = make_voice(key, voice, sc["matn"], cache, ffprobe, silent=a.ovozsiz, vs=spec.get("ovoz_sozlama"))
         sc["audio"], sc["words"], sc["dur"] = mp3, w, d + PAD
         sc["t0"] = t
         t += sc["dur"]
@@ -677,7 +851,7 @@ def main():
     end_audio = None
     if spec.get("oxir_matn"):
         print("oxirgi kadr ovozi")
-        end_audio, ed, ew = make_voice(key, voice, spec["oxir_matn"], cache, ffprobe, silent=a.ovozsiz)
+        end_audio, ed, ew = make_voice(key, voice, spec["oxir_matn"], cache, ffprobe, silent=a.ovozsiz, vs=spec.get("ovoz_sozlama"))
         end_sec = max(END_SEC, ed + 1.0)
     total = t + end_sec
     if a.faqat_ovoz:
@@ -687,7 +861,7 @@ def main():
     lay = Layout(th, kanal, spec.get("credit", ""))
     segs = []
     for i, sc in enumerate(scenes):
-        seg = work / f"sahna_{i+1:02d}_{a.fps}_{'l' if th is THEMES['light'] else 'd'}.mp4"
+        seg = work / f"sahna_{i+1:02d}_{a.fps}_{'l' if th is THEMES['light'] else 'd'}{'s' if a.yolgiz else ''}.mp4"
         segs.append(seg)
         if a.sahna and a.sahna != i + 1:
             continue
@@ -695,7 +869,7 @@ def main():
             print(f"[{i+1}] tayyor (o'tkazib yuborildi)")
             continue
         print(f"[{i+1}/{len(scenes)}] chizyapman ({sc['dur']:.1f}s)")
-        render_scene(lay, sc, i, len(scenes), sc["t0"], total, a.fps, ffmpeg, src, seg, th)
+        (render_scene_solo if a.yolgiz else render_scene)(lay, sc, i, len(scenes), sc["t0"], total, a.fps, ffmpeg, src, seg, th)
     if a.sahna:
         print("Sahna tayyor:", segs[a.sahna - 1])
         return
@@ -729,9 +903,9 @@ def main():
     run([ffmpeg, "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", str(al), "-c", "copy", str(full)], "audio birlashtirish")
     od = Path(a.chiqish) if a.chiqish else out_dir()
     od.mkdir(parents=True, exist_ok=True)
-    out = od / f"{name}.mp4"
-    run([ffmpeg, "-y", "-v", "error", "-i", str(vid), "-i", str(full), "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-shortest",
-         "-movflags", "+faststart", str(out)], "yakuniy yig'ish")
+    out = od / f"{name}{'_ozbekcha' if a.yolgiz else ''}.mp4"
+    run([ffmpeg, "-y", "-v", "error", "-i", str(vid), "-i", str(full), "-c:v", "copy", "-af", "highpass=f=70,acompressor=threshold=-20dB:ratio=2.5:attack=8:release=120:makeup=2,loudnorm=I=-16:TP=-1.5:LRA=9",
+         "-c:a", "aac", "-b:a", "256k", "-ar", "44100", "-shortest", "-movflags", "+faststart", str(out)], "yakuniy yig'ish")
     print("TAYYOR:", out)
 
 

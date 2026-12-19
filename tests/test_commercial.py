@@ -40,7 +40,7 @@ def test_config_and_plans(client):
     c, _ = client
     cfg = c.get("/api/config").json()
     assert cfg["unlimited"] is False and len(cfg["plans"]) == 4
-    assert {p["key"]: p["price"] for p in cfg["plans"]} == {"free": 0, "weekly": 29900, "monthly": 99900, "vip": 199900}
+    assert {p["key"]: p["price"] for p in cfg["plans"]} == {"free": 0, "weekly": 14900, "monthly": 49900, "vip": 99900}
     assert c.get("/api/health").json()["status"] == "ok"
     assert "Sitemap" in c.get("/robots.txt").text
 
@@ -92,7 +92,7 @@ def test_quota_free_then_paid(client, monkeypatch):
     ok = c.post("/api/admin/activate", json={"plan": "weekly", "user_id": uid}, headers={"X-Admin-Key": "admin-secret-key"})
     assert ok.status_code == 200 and ok.json()["user"]["plan"] == "weekly"
     u = c.get("/api/user/me", headers=h).json()["usage"]
-    assert u["plan"] == "weekly" and u["videos_total"] == 14 and u["videos_remaining"] == 14  # new plan period starts fresh
+    assert u["plan"] == "weekly" and u["videos_total"] == 10 and u["videos_remaining"] == 10  # new plan period starts fresh
     r3 = c.post("/api/dub", json={"url": "https://youtu.be/CCCCCCCCCCC"}, headers=h); assert r3.status_code == 200
 
 def test_duration_limit_and_expiry():
@@ -188,7 +188,7 @@ def test_click_flow(env, monkeypatch):
         await init_db()
         async with get_db_context() as db:
             u = User(full_name="Pay", telegram_id=None); db.add(u); await db.commit(); await db.refresh(u)
-            pay, url = await b.create_click_payment(db, u, "monthly")
+            pay, url = await b.create_click_payment(db, u, "vip")
             assert "service_id=777" in url and "amount=99900.00" in url and f"transaction_param={pay.id}" in url
             base = {"click_trans_id": "9001", "service_id": "777", "merchant_trans_id": pay.id, "amount": "99900", "sign_time": "2026-11-24 19:00:00"}
             prep = dict(base, action="0", sign_string=b.make_sign("9001", "777", "SECRET", pay.id, "99900", "0", base["sign_time"]))
@@ -199,7 +199,7 @@ def test_click_flow(env, monkeypatch):
                         sign_string=b.make_sign("9001", "777", "SECRET", pay.id, pid, "99900", "1", base["sign_time"]))
             assert (await b.handle_click(db, dict(comp, merchant_prepare_id="1", sign_string=b.make_sign("9001", "777", "SECRET", pay.id, "1", "99900", "1", base["sign_time"]))))["error"] == -6
             r2 = await b.handle_click(db, comp); assert r2["error"] == 0
-            await db.refresh(u); assert u.plan == "monthly" and u.plan_expires_at is not None
+            await db.refresh(u); assert u.plan == "vip" and u.plan_expires_at is not None
             assert (await b.handle_click(db, comp))["error"] == -4                                     # replay is rejected
             assert (await b.handle_click(db, dict(base, merchant_trans_id="nope", action="0", sign_string=b.make_sign("9001", "777", "SECRET", "nope", "99900", "0", base["sign_time"]))))["error"] == -5
     asyncio.run(run())

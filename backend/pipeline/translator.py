@@ -42,6 +42,10 @@ SYSTEM_PROMPT = (
     "6. LENGTH BUDGET: every item has 'max_chars'. Your translation MUST be at most max_chars characters so it fits the "
     "speaking time; compress wording (not meaning) when needed.\n"
     "7. NO markup: no quotes, asterisks, brackets, emojis or explanations.\n"
+    "9. LANGUAGE QUALITY: use clean standard literary Uzbek (adabiy til) as a good narrator speaks it: rich, expressive and "
+    "natural, but not archaic or bureaucratic; never use dialect or regional words (sheva), slang or Russian words (say daqiqa, not minut). Address the viewer politely with siz, never sen. "
+    "Keep every idea of the sentence complete: when shortening for the length budget drop only filler words, never a "
+    "point, example, number or reason.\n"
     "8. OUTPUT: ONLY a valid JSON array of objects with exact keys 'id' (integer, same as input) and "
     "'translated_text' (string). One output object per input item.\n"
     "Example: [{\"id\": 0, \"translated_text\": \"Bugun biz yangi narsalarni o'rganamiz.\"}]"
@@ -92,6 +96,8 @@ def post_process_uzbek_text(text: str) -> str:
     for pattern, replacement in TERM_REPLACEMENTS:
         processed = re.sub(pattern, replacement, processed, flags=re.IGNORECASE)
     
+    processed = re.sub(r"\bminut(?=\w*\b)", "daqiqa", processed)
+    processed = re.sub(r"\bMinut(?=\w*\b)", "Daqiqa", processed)
     processed = re.sub(r'^(xo\'sh|demak|shunday qilib|bilasizmi),\s*', '', processed, flags=re.IGNORECASE)
     return processed.strip()
 
@@ -190,7 +196,18 @@ def translate_full_batch_with_gemini(segments: List[Dict[str, Any]]) -> List[Dic
                 continue
             tried.add(model_name)
             try:
-                return _gemini_call(client, types, model_name, segments, payload, user_prompt)
+                for attempt in range(3):  # tarmoq uzilishi / 5xx: shu modelni qayta urinamiz
+                    try:
+                        return _gemini_call(client, types, model_name, segments, payload, user_prompt)
+                    except Exception as te:
+                        ts = str(te)
+                        transient = any(k in ts for k in ("10054", "10060", "timed out", "Timeout", "Connection", "500",
+                                                          "502", "503", "504", "UNAVAILABLE", "INTERNAL", "disconnected", "SSL", "EOF",
+                                                          "RemoteProtocolError", "ReadError"))
+                        if not transient or attempt == 2:
+                            raise
+                        logger.warning(f"Gemini ({model_name}) vaqtinchalik xato, qayta urinish {attempt + 2}/3: {ts[:100]}")
+                        time.sleep(2 * (attempt + 1))
             except Exception as e:
                 last_error = e
                 err_str = str(e)
@@ -234,11 +251,53 @@ def _gemini_call(client, types, model_name, segments, payload, user_prompt):
     for item in parsed_items:
         if isinstance(item, dict) and "id" in item:
             trans_map[item["id"]] = post_process_uzbek_text(item.get("translated_text", ""))
+    trans_map = _shorten_overlong(client, types, model_name, payload, trans_map)
     result = []
     for idx, seg in enumerate(segments):
         result.append({**seg, "translated_text": trans_map.get(seg.get("id", idx), "") or ""})
     logger.info(f"Gemini single-batch translation succeeded ({len(result)} segments via {model_name}).")
     return result
+
+
+SHORTEN_PROMPT = (
+    "You are an Uzbek dubbing editor. Each item has an English sentence 'en', its Uzbek translation 'uz' and 'max_chars'. "
+    "Rewrite 'uz' so it is AT MOST max_chars characters, in the same clean literary spoken Uzbek (siz form, no dialect, "
+    "no Russian words). Keep every idea, number, name and reason of 'en'; remove only filler and repetition, use shorter "
+    "synonyms and tighter word order. Write all numbers and years in Uzbek words (2027 -> ikki ming yigirma yettinchi). "
+    "The sentence must stay grammatically complete and natural; if it cannot fit without breaking grammar or losing an "
+    "idea, return the shortest correct version even if slightly longer. Never add anything. Output ONLY a JSON array of objects with keys 'id' and "
+    "'translated_text'."
+)
+
+
+def _shorten_overlong(client, types, model_name, payload, trans_map):
+    """Vaqtga sig'maydigan (max_chars dan 15% uzun) gaplarni bitta qo'shimcha so'rovda qisqartiradi.
+    Aks holda ovoz tezlashtiriladi va shoshqaloq eshitiladi. TRANSLATE_SHORTEN=off bilan o'chadi."""
+    if os.getenv("TRANSLATE_SHORTEN", "on").lower() == "off":
+        return trans_map
+    ratio = float(os.getenv("TRANSLATE_SHORTEN_RATIO", "1.15"))
+    long_items = [{"id": p["id"], "en": p["text"], "uz": trans_map.get(p["id"], ""), "max_chars": p["max_chars"]}
+                  for p in payload if len(trans_map.get(p["id"], "")) > p["max_chars"] * ratio]
+    if not long_items:
+        return trans_map
+    try:
+        resp = client.models.generate_content(
+            model=model_name, contents=json.dumps(long_items, ensure_ascii=False),
+            config=types.GenerateContentConfig(system_instruction=SHORTEN_PROMPT, temperature=0.1,
+                                               response_mime_type="application/json",
+                                               max_output_tokens=_out_cap(long_items)))
+        usage.log_usage("gemini", model_name, resp, segments=0)
+        fixed = 0
+        for it in _parse_translation_items(resp.text or ""):
+            if isinstance(it, dict) and it.get("id") in trans_map:
+                new = post_process_uzbek_text(it.get("translated_text", ""))
+                if new and len(new) < len(trans_map[it["id"]]):
+                    trans_map[it["id"]] = new
+                    fixed += 1
+        logger.info(f"Qisqartirish: {fixed}/{len(long_items)} uzun gap vaqtga moslandi ({model_name})")
+    except Exception as e:
+        logger.warning(f"Qisqartirish o'tkazib yuborildi: {str(e)[:120]}")
+    return trans_map
 
 
 def translate_full_batch_with_gemma(segments: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -468,17 +527,17 @@ def _translate_chain(segments: List[Dict[str, Any]], target_lang: str = "uz") ->
         # Har 60 ta gap alohida paket: har paket uchun Gemini -> Groq -> OpenRouter -> (faqat shu paket) bepul tarjimon.
         # Bitta paket yiqilsa, qolgan paketlarning tayyor tarjimasi yo'qolmaydi.
         batch_size = int(os.getenv("TRANSLATE_BATCH", "25"))
-        all_translated = []
-        for bi, i in enumerate(range(0, len(segments), batch_size)):
-            batch = segments[i:i + batch_size]
-            if bi:
-                time.sleep(0.3)  # limitga tushsa _COOLDOWN o'zi keyingi xizmatga o'tadi
+        workers = max(1, int(os.getenv("TRANSLATE_PARALLEL", "4")))
+        batches = [segments[i:i + batch_size] for i in range(0, len(segments), batch_size)]
+        order = [x.strip() for x in os.getenv("TRANSLATE_ORDER", "gemini,groq,openrouter").split(",")]
+
+        def _one(bi_batch):
+            bi, batch = bi_batch
             done = None
             avail = {"gemini": (GEMINI_API_KEY, translate_full_batch_with_gemini),
                      "gemma": (GEMINI_API_KEY, translate_full_batch_with_gemma),
                      "groq": (GROQ_API_KEY, translate_full_batch_with_groq),
                      "openrouter": (OPENROUTER_API_KEY, translate_full_batch_with_openrouter)}
-            order = [x.strip() for x in os.getenv("TRANSLATE_ORDER", "gemini,groq,openrouter").split(",")]
             tiers = [(n, avail[n][1]) for n in order if n in avail and avail[n][0]]
             for round_no in range(2):  # 2-aylanishda limit tiklanishini kutamiz
                 for name, fn in tiers:
@@ -504,7 +563,15 @@ def _translate_chain(segments: List[Dict[str, Any]], target_lang: str = "uz") ->
                 except Exception as e:
                     logger.error(f"Deep-Translator error: {e}")
                     done = [{**seg, "translated_text": ""} for seg in batch]
-            all_translated.extend(done)
+            return done
+
+        # Paketlar parallel tarjima qilinadi (TRANSLATE_PARALLEL, standart 4); natija tartibi saqlanadi.
+        if workers > 1 and len(batches) > 1:
+            with ThreadPoolExecutor(max_workers=min(workers, len(batches))) as ex:
+                results = list(ex.map(_one, enumerate(batches)))
+        else:
+            results = [_one(x) for x in enumerate(batches)]
+        all_translated = [it for r in results for it in r]
         return AwaitableList(all_translated)
 
     # Tier 4: Deep-Translator Concurrent Fallback

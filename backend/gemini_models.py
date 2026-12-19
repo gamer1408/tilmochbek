@@ -5,8 +5,8 @@ import logging
 
 logger = logging.getLogger(__name__)
 
-# Sifat birinchi: oddiy Flash; zaxira: arzon Flash-Lite. Ro'yxatda bo'lmasa, kalit ochiq modellardan topiladi.
-PREFERRED = ["gemini-3.5-flash", "gemini-3.1-flash-lite", "gemini-flash-latest"]
+# Asosiy: 3.1 Flash-Lite (test: to'liqroq ma'no, siljish kam, 6x arzon); zaxira: 3.5 Flash. Ro'yxatda bo'lmasa, kalit ochiq modellardan topiladi.
+PREFERRED = ["gemini-3.1-flash-lite", "gemini-3.5-flash", "gemini-flash-latest"]  # testda Lite yutdi (19-dek)
 _dead: set = set()
 _discovered: list = []
 _SKIP = ("image", "live", "tts", "audio", "native", "embed", "robot", "computer", "customtools", "vision", "lite-preview")

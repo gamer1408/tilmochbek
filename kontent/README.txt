@@ -1,3 +1,5 @@
+REEL SSENARIY QOIDALARI: kontent/REEL_QOIDALARI.md (hook -> kuchaytirish -> asosiy -> qayta hook -> qiymat -> CTA)
+
 KONTENT PAKETI (har video uchun PDF + reel ssenariy + Telegram post + jadval qatori)
 
 Bitta video:   kontent_paketi.bat   (oyna so'raydi: havolani qo'ying)

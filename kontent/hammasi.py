@@ -24,9 +24,19 @@ def main():
     admins = [x for x in os.getenv("ADMIN_TELEGRAM_IDS", "").replace(" ", "").split(",") if x.lstrip("-").isdigit()]
     channel = os.getenv("POST_CHANNEL_ID", "").strip()
     print(f"\nPaket tayyor ({(time.time() - t0) / 60:.1f} daqiqa): {pack}")
-    if not token or not admins or not channel:
-        print("Botga yuborish uchun .env da TELEGRAM_BOT_TOKEN, ADMIN_TELEGRAM_IDS va POST_CHANNEL_ID bo'lishi kerak.")
+    if not token or not admins:
+        print("DIQQAT: .env da TELEGRAM_BOT_TOKEN va ADMIN_TELEGRAM_IDS (sizning Telegram ID) bo'lishi kerak. Post botga yuborilmadi.")
         return
+    if not channel:
+        ch = input("\nTelegram kanalingiz nomi qanday? (masalan @tilmochbek): ").strip()
+        if not ch:
+            print("Kanal nomi kiritilmadi. Post botga yuborilmadi.")
+            return
+        channel = ch if ch.startswith(("@", "-")) else "@" + ch
+        env = HERE.parent / ".env"
+        with open(env, "a", encoding="utf-8") as f:
+            f.write(("" if env.exists() and env.read_text(encoding="utf-8").endswith("\n") else "\n") + f"POST_CHANNEL_ID={channel}\n")
+        print(f"Saqlandi: {channel} (.env ga yozildi, keyingi safar so'ralmaydi).")
     if not meta.get("tavsiya_id"):
         print("DIQQAT: video dublyaj qilinmadi, tugma hozircha videoni darrov ochmaydi. Qayta urinish: kontent.bat <havola>")
     try:

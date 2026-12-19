@@ -186,7 +186,7 @@ PROMPT = """Sen "Tilmochbek" (chet tilidagi videolarni o'zbekchaga tarjima qiluv
 Quyida bitta YouTube videoning vaqt belgili matni (transkript) berilgan. Undan ishlatishga tayyor o'zbekcha kontent paketi yasa.
 
 USLUB QOIDALARI (juda muhim):
-- Til: o'zbek lotin yozuvi. "Sen" shakli, qisqa gaplar, jonli so'zlashuv. Kitobiy va rasmiy so'zlardan qoch ("foydalaning" emas, "ishlat"; "taqdim etamiz" emas, "ko'rsatamiz").
+- Til: o'zbek lotin yozuvi. "Siz" shakli (hech qachon "sen" emas), qisqa aniq gaplar, jonli lekin hurmatli. Kitobiy va rasmiy so'zlardan qoch ("foydalaning" o'rniga "ishlating"; "taqdim etamiz" o'rniga "ko'rsatamiz").
 - Faqat transkriptda bor narsani yoz. Hech narsa to'qima: raqam, ism, iqtibos hammasi transkriptdan.
 - Muallifdan gapma-gap ko'chirma qilma (eng ko'pi 8 so'zli iqtibos). G'oyalarni O'Z so'zlaring bilan tushuntir.
 - Kliffxenger halol bo'lsin: videoning ichida haqiqatan bor bitta qiziq joyni (vaqti bilan) ayt, lekin javobini ochma.
@@ -199,7 +199,7 @@ FAQAT JSON qaytar (boshqa matn, izoh, ``` belgilarsiz). Sxema:
  "sarlavha": "o'zbekcha qisqa sarlavha (<=70 belgi)",
  "bir_jumla": "bu video nima uchun ko'rishga arziydi (<=140 belgi)",
  "kimga": "kimga foydali (<=100 belgi)",
- "goyalar": [ {"vaqt": "mm:ss", "sarlavha": "<=60 belgi", "matn": "1-2 gap, o'z so'zing bilan"} ],   // 5 dan 7 gacha, vaqt bo'yicha tartiblangan
+ "goyalar": [ {"vaqt": "mm:ss", "sarlavha": "<=60 belgi", "matn": "2-3 gap (35-55 so'z), o'z so'zing bilan, aniq raqam/misol bilan"} ],   // 5 dan 7 gacha, vaqt bo'yicha tartiblangan
  "qadamlar": ["bugunoq qilsa bo'ladigan amaliy qadam"],                                              // 3 dan 5 gacha; videoda amaliy narsa bo'lmasa bo'sh ro'yxat
  "reel": {
    "hook": "birinchi 3 soniyadagi gap (savol, raqam yoki 'YouTube'da bor, o'zbekchada yo'q' uslubi)",
@@ -213,6 +213,12 @@ FAQAT JSON qaytar (boshqa matn, izoh, ``` belgilarsiz). Sxema:
  },
  "tg_post": "Telegram post, TOZA MATN, havolasiz, 450-650 belgi. Qoidalar pastda.",
  "pdf_reply": "PDF fayl ostiga qisqa matn, 1-2 gap + 1 emoji, PDF nima berishini aytadi",
+ "epigraf": "PDF boshidagi bitta kuchli jumla: videoning bosh fikri (<=160 belgi), o'z so'zing bilan, qo'shtirnoqsiz yoz",
+ "bugun": "PDFdagi 'Bugun qilinadigan ish': bitta aniq amal (<=140 belgi); videoda amaliy narsa bo'lmasa bo'sh",
+ "amaliyot": ["PDF 2-sahifasi: 5-7 ta qisqa buyruq qadam ('7 kunlik amaliyot'); amaliy bo'lmasa bo'sh ro'yxat"],
+ "yakun": "PDF oxiridagi yakuniy jumla (<=110 belgi)",
+ "eslatma": "faqat moliya/sog'liq/huquq mavzusida 1 gap: bu ta'limiy xulosa, maslahat emas; aks holda bo'sh",
+ "rasm_sahna": "ENGLISH, 1 sentence: bosh g'oyani ifodalovchi bitta metaforik qora-oq siyoh rasm sahnasi (faqat narsa va belgilar; yozuv, brend, real odam yo'q)",
  "cover": {"sarlavha": "cover rasmdagi katta yozuv: <=9 so'z, qiziqtiruvchi, savol yoki raqamli va'da (masalan: Zoom'siz 1,3 million dollar ishlash mumkinmi?)", "urgu": "sarlavhadagi qizil ajratiladigan 1-3 so'z (sarlavhada aynan shunday yozilgan bo'lsin)", "teg": "<=40 belgi, masalan: YouTube'da bor, o'zbekchada yo'q"},
  "sotuv_posti": "shu videoga bog'liq yumshoq sotuv posti, TOZA MATN, 350-500 belgi, oxirida {HAVOLA_BOT}"
 }
@@ -263,6 +269,9 @@ def _validate(d: dict) -> dict:
     c.setdefault("sarlavha", d.get("sarlavha", ""))
     c.setdefault("urgu", "")
     c.setdefault("teg", "YouTube'da bor, o'zbekchada yo'q")
+    for k in ("epigraf", "bugun", "yakun", "eslatma", "rasm_sahna"):
+        d.setdefault(k, "")
+    d.setdefault("amaliyot", [])
     d.setdefault("kimga", "")
     d.setdefault("qadamlar", [])
     d["reel"].setdefault("ekran_matnlari", [])
@@ -639,7 +648,14 @@ def build_pack(url: str, transcript_file: str = "", note: str = "", dub: bool = 
     log("  3/4 Kontent yozilmoqda (LLM)...")
     data = generate_content(meta["title"], meta["channel"], meta["duration"], text)
     log("  4/4 PDF va muqova yasalmoqda...")
-    pdf_ok = render_pdf(build_pdf_html(data, meta), out / "xulosa.pdf")
+    try:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import pdf_kitob
+        _rasm = pdf_kitob.make_illustration(data.get("rasm_sahna", ""), out / "xulosa_rasm.png")
+        pdf_ok = pdf_kitob.make_pdf(data, meta, _rasm, out / "xulosa.pdf")
+    except Exception as e:
+        log(f"  (yangi PDF dizayni o'xshamadi, eskisi ishlatildi: {str(e)[:120]})")
+        pdf_ok = render_pdf(build_pdf_html(data, meta), out / "xulosa.pdf")
     try:
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         from cover import make_covers
@@ -656,11 +672,53 @@ def build_pack(url: str, transcript_file: str = "", note: str = "", dub: bool = 
         if not meta["tavsiya_id"]:
             log("  ESLATMA: tugma hozircha ishlamaydi. Qayta urinish: kontent.bat <havola>")
     import shutil as _sh
+    asl_ok = False
+    if os.getenv("THUMB_ASL", "0") == "1":
+        try:
+            sys.path.insert(0, str(Path(__file__).resolve().parent))
+            from asl_muqova import make as asl_make
+            log("  Videoning asl muqovasi olinmoqda, yozuvi o'zbekchaga tarjima qilinmoqda...")
+            m1 = asl_make(meta["url"], out / "muqovalar")
+            if m1:
+                _sh.copy(m1, out / "cover_post.png")
+                asl_ok = True
+        except Exception as e:
+            log(f"  (asl muqova olinmadi, eski usul: {str(e)[:120]})")
+    if not asl_ok and os.getenv("THUMB", "1") != "0":
+        try:
+            sys.path.insert(0, str(Path(__file__).resolve().parent))
+            from thumbnail import make_thumbnails
+            vf = next((p for p in [out / "manba.mp4", *sorted((out / "_pre").rglob("*.mp4")), *sorted((out / "_pre").rglob("*.mkv")),
+                                   *sorted((out / "_pre").rglob("*.webm")), out / "dublyaj.mp4"] if p.exists()), None)
+            if vf:
+                log("  Muqova (thumbnail) yasalmoqda: kadr tanlash, kesish, yozuv...")
+                fl = make_thumbnails(meta["title"], meta["channel"], text, out / "muqovalar", video=vf, n=3, fmt="16:9", extra=["9:16"], url=meta["url"])
+                main_png = next((f for f in fl if f.name == "muqova_1.png"), None)
+                reel_png = next((f for f in fl if f.name.endswith("9x16.png")), None)
+                if main_png:
+                    _sh.copy(main_png, out / "cover_post.png")
+                if reel_png:
+                    _sh.copy(reel_png, out / "cover_reel.png")
+        except Exception as e:
+            log(f"  (yangi muqova yasalmadi, eski muqova qoldi: {str(e)[:120]})")
     _sh.rmtree(out / "_pre", ignore_errors=True)
     (out / "reel_ssenariy.md").write_text(build_reel_md(data, meta), encoding="utf-8")
     (out / "tg_post.md").write_text(build_tg_md(data, meta), encoding="utf-8")
     (out / "meta.json").write_text(json.dumps({"meta": meta, "kontent": data}, ensure_ascii=False, indent=2), encoding="utf-8")
     out = _finalize_dir(out, vid, meta, data)
+    try:  # YouTube va Instagram papkalari
+        import shutil as _sh2
+        (out / "Instagram").mkdir(exist_ok=True)
+        yt = out / "YouTube"; yt.mkdir(exist_ok=True)
+        for nm in ("dublyaj.mp4", "cover_post.png", "xulosa.pdf"):
+            src = out / nm
+            if src.exists() and not (yt / nm).exists():
+                try:
+                    os.link(src, yt / nm)
+                except Exception:
+                    _sh2.copy2(src, yt / nm)
+    except Exception as e:
+        log(f"  (YouTube/Instagram papkalari: {str(e)[:80]})")
     update_csv({
         "sana": datetime.date.today().isoformat(), "video_id": vid, "sarlavha_uz": data["sarlavha"],
         "asl_sarlavha": meta["title"], "kanal": meta["channel"], "havola": url,

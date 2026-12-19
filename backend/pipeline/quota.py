@@ -12,12 +12,15 @@ logger = logging.getLogger(__name__)
 
 # videos = number of videos per period, days = period length, max_minutes = max single video length
 PLANS: Dict[str, Dict[str, Any]] = {
-    "free":    {"key": "free",    "name": "Sinov",          "price": 0,      "videos": 1,   "days": 7,  "max_minutes": 30},
-    "weekly":  {"key": "weekly",  "name": "Haftalik",       "price": 29900,  "videos": 14,  "days": 7,  "max_minutes": 60},
-    "monthly": {"key": "monthly", "name": "Oylik Standart", "price": 99900,  "videos": 60,  "days": 30, "max_minutes": 60,
-                "old_price": 119000},
-    "vip":     {"key": "vip",     "name": "Oylik VIP",      "price": 199900, "videos": 150, "days": 30, "max_minutes": 120,
-                "old_price": 249000},
+    # Narxlar 19-dek-2026: tannarx ~45 so'm/daqiqa (Groq Whisper + Gemini 3.1 Flash-Lite + qisqartirish, 15% zaxira).
+    # Marja o'rtacha 15 daqiqalik video bilan limit TO'LIQ ishlatilganda: haftalik 55%, oylik 53%, VIP 53%.
+    "free":    {"key": "free",    "name": "Sinov",          "price": 0,     "videos": 1,  "days": 7,  "max_minutes": 30},
+    "weekly":  {"key": "weekly",  "name": "Haftalik",       "price": 14900, "videos": 10, "days": 7,  "max_minutes": 30,
+                "old_price": 29900},
+    "monthly": {"key": "monthly", "name": "Oylik Standart", "price": 49900, "videos": 35, "days": 30, "max_minutes": 60,
+                "old_price": 99900},
+    "vip":     {"key": "vip",     "name": "Oylik VIP",      "price": 99900, "videos": 70, "days": 30, "max_minutes": 120,
+                "old_price": 199900},
 }
 
 REFERRAL_BONUS_VIDEOS = 1
