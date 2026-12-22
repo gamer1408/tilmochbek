@@ -40,7 +40,7 @@ def test_config_and_plans(client):
     c, _ = client
     cfg = c.get("/api/config").json()
     assert cfg["unlimited"] is False and len(cfg["plans"]) == 4
-    assert {p["key"]: p["price"] for p in cfg["plans"]} == {"free": 0, "weekly": 14900, "monthly": 49900, "vip": 99900}
+    assert {p["key"]: p["price"] for p in cfg["plans"]} == {"free": 0, "weekly": 19900, "monthly": 49900, "vip": 99900}
     assert c.get("/api/health").json()["status"] == "ok"
     assert "Sitemap" in c.get("/robots.txt").text
 

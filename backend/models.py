@@ -22,6 +22,9 @@ class User(Base):
     plan_expires_at = Column(DateTime, nullable=True)
     bonus_videos = Column(Integer, default=0)
     referred_by = Column(Integer, nullable=True)
+    discount_pct = Column(Integer, default=0)            # tarif tugashidan oldingi chegirma
+    discount_until = Column(DateTime, nullable=True)
+    renew_offer_for = Column(DateTime, nullable=True)    # qaysi tugash sanasi uchun taklif yuborilgan
     created_at = Column(DateTime, default=datetime.datetime.utcnow)
 
     jobs = relationship("DubJob", back_populates="user", cascade="all, delete-orphan")

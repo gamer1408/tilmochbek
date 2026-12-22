@@ -16,7 +16,7 @@ from sqlalchemy import select, update
 from backend.config import PAYMENT_CHANNEL_ID, ADMIN_TELEGRAM_IDS, PAYMENT_INFO, SUPPORT_CONTACT
 from backend.db import get_db_context
 from backend.models import User, Payment
-from backend.pipeline.quota import PLANS, activate_plan
+from backend.pipeline.quota import PLANS, activate_plan, price_for, discount_active, reward_referrer_on_payment
 
 logger = logging.getLogger("Tilmochbek-Payments")
 
@@ -65,18 +65,24 @@ async def show_manual(query: types.CallbackQuery, plan_key: str):
                 pay = r
             else:
                 r.status = "cancelled"
+        amount = price_for(user, plan_key)
         if pay is None:
             pay = Payment(id=uuid.uuid4().hex[:12], user_id=user.id, plan=plan_key,
-                          amount=int(PLANS[plan_key]["price"]), status="await", provider="manual")
+                          amount=amount, status="await", provider="manual")
             db.add(pay)
+        else:
+            pay.amount = amount  # chegirma boshlangan/tugagan bo'lsa summa yangilanadi
         await db.commit()
     p = PLANS[plan_key]
-    text = (f"🧾 <b>{p['name']}</b> — <b>{money(p['price'])} so'm</b>\n\n"
+    pct = discount_active(user)
+    price_line = (f"<s>{money(p['price'])}</s> <b>{money(amount)} so'm</b> (−{pct}%)" if pct and amount != p['price']
+                  else f"<b>{money(amount)} so'm</b>")
+    text = (f"🧾 <b>{p['name']}</b> — {price_line}\n\n"
             f"💳 <b>To'lov rekvizitlari:</b>\n{tb.esc(PAYMENT_INFO)}\n\n"
             "1️⃣ Yuqoridagi summani o'tkazing\n"
             "2️⃣ To'lov chekini (screenshot) <b>shu chatga rasm qilib yuboring</b>\n"
             "3️⃣ Admin tekshiradi (odatda 5–30 daqiqa), tarif yoqiladi va sizga xabar keladi\n\n"
-            "⚠️ Summa tarif narxiga aynan teng bo'lsin.")
+            f"⚠️ Aynan {money(amount)} so'm o'tkazing.")
     kb = InlineKeyboardMarkup(inline_keyboard=[
         [Btn(text="⬅️ Tariflarga qaytish", callback_data="show_plans")],
         [Btn(text="🏠 Bosh menyu", callback_data="home")]])
@@ -252,8 +258,15 @@ async def handle_pay_callback(query: types.CallbackQuery):
             await _mark(query, "")
             return
         await db.commit()
+        inviter = None
         if action == "ok" and user:
             user = await activate_plan(db, user, pay.plan)
+            inviter = await reward_referrer_on_payment(db, user)
+    if inviter:
+        try:
+            await tb.notify_referral_reward(inviter, user)
+        except Exception as e:
+            logger.warning(f"Referral reward notify failed: {e}")
 
     who = _admin_name(query)
     plan_name = PLANS[pay.plan]["name"]

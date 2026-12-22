@@ -1,4 +1,5 @@
 """Tariff plans and usage quotas (matches the business model document)."""
+import os
 import logging
 import datetime
 from typing import Optional, Dict, Any
@@ -13,9 +14,9 @@ logger = logging.getLogger(__name__)
 # videos = number of videos per period, days = period length, max_minutes = max single video length
 PLANS: Dict[str, Dict[str, Any]] = {
     # Narxlar 19-dek-2026: tannarx ~45 so'm/daqiqa (Groq Whisper + Gemini 3.1 Flash-Lite + qisqartirish, 15% zaxira).
-    # Marja o'rtacha 15 daqiqalik video bilan limit TO'LIQ ishlatilganda: haftalik 55%, oylik 53%, VIP 53%.
+    # Marja o'rtacha 15 daqiqalik video bilan limit TO'LIQ ishlatilganda: haftalik 66%, oylik 53%, VIP 53%.
     "free":    {"key": "free",    "name": "Sinov",          "price": 0,     "videos": 1,  "days": 7,  "max_minutes": 30},
-    "weekly":  {"key": "weekly",  "name": "Haftalik",       "price": 14900, "videos": 10, "days": 7,  "max_minutes": 30,
+    "weekly":  {"key": "weekly",  "name": "Haftalik",       "price": 19900, "videos": 10, "days": 7,  "max_minutes": 30,
                 "old_price": 29900},
     "monthly": {"key": "monthly", "name": "Oylik Standart", "price": 49900, "videos": 35, "days": 30, "max_minutes": 60,
                 "old_price": 99900},
@@ -23,7 +24,52 @@ PLANS: Dict[str, Dict[str, Any]] = {
                 "old_price": 199900},
 }
 
-REFERRAL_BONUS_VIDEOS = 1
+REFERRAL_BONUS_VIDEOS = 1          # do'stni olib kelgan odamga (do'st botga kirganda)
+INVITED_BONUS_VIDEOS = 1           # taklif havolasi orqali kelgan yangi foydalanuvchiga
+REFERRAL_PAID_BONUS_DAYS = 7       # taklif qilingan do'st birinchi marta to'lasa: taklif qilganga 1 hafta bepul
+RENEW_DISCOUNT_PCT = int(os.getenv("RENEW_DISCOUNT_PCT", "20"))  # tarif tugashidan 3 kun oldin, 24 soatlik chegirma
+
+
+def discount_active(user: Optional[User]) -> int:
+    """Faol chegirma foizi (0 = yo'q)."""
+    if not user or not getattr(user, "discount_pct", 0) or not getattr(user, "discount_until", None):
+        return 0
+    return int(user.discount_pct) if user.discount_until > utcnow() else 0
+
+
+def price_for(user: Optional[User], plan_key: str) -> int:
+    """Foydalanuvchi uchun haqiqiy narx (faol chegirma bo'lsa, 100 so'mgacha yaxlitlangan)."""
+    base = int(PLANS[plan_key]["price"])
+    pct = discount_active(user)
+    if not pct or not base:
+        return base
+    return int(round(base * (100 - pct) / 100 / 100.0) * 100)
+
+
+async def reward_referrer_on_payment(db: AsyncSession, user: User):
+    """Taklif qilingan do'st BIRINCHI marta to'laganda: taklif qilganga 1 hafta bepul.
+    Bepul foydalanuvchiga 7 kunlik Haftalik yoqiladi, pullik tarifdagiga joriy tarifiga +7 kun qo'shiladi.
+    Qaytaradi: mukofot olgan foydalanuvchi yoki None."""
+    try:
+        from backend.models import Payment
+        user.discount_pct = 0  # to'lov qilindi: chegirma ishlatildi
+        await db.commit()
+        if not user.referred_by or user.referred_by == user.id:
+            return None
+        paid = (await db.execute(select(func.count(Payment.id)).where(
+            Payment.user_id == user.id, Payment.status == "paid"))).scalar() or 0
+        if paid != 1:
+            return None
+        inviter = (await db.execute(select(User).where(User.id == user.referred_by))).scalar_one_or_none()
+        if not inviter:
+            return None
+        key = effective_plan_key(inviter)
+        inviter = await activate_plan(db, inviter, "weekly" if key == "free" else key, days=REFERRAL_PAID_BONUS_DAYS)
+        return inviter
+    except Exception as e:
+        logger.error(f"Referral reward failed: {e}")
+        await db.rollback()
+        return None
 
 
 class QuotaError(Exception):

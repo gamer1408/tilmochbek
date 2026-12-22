@@ -94,6 +94,9 @@ def run_sqlite_migrations():
                 ("plan_expires_at", "ALTER TABLE users ADD COLUMN plan_expires_at DATETIME"),
                 ("bonus_videos", "ALTER TABLE users ADD COLUMN bonus_videos INTEGER DEFAULT 0"),
                 ("referred_by", "ALTER TABLE users ADD COLUMN referred_by INTEGER"),
+                ("discount_pct", "ALTER TABLE users ADD COLUMN discount_pct INTEGER DEFAULT 0"),
+                ("discount_until", "ALTER TABLE users ADD COLUMN discount_until DATETIME"),
+                ("renew_offer_for", "ALTER TABLE users ADD COLUMN renew_offer_for DATETIME"),
             ]:
                 if col not in user_cols:
                     cursor.execute(ddl)

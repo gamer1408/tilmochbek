@@ -1,5 +1,5 @@
 FROM python:3.13-slim
-RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg ca-certificates \
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg ca-certificates fonts-dejavu-core \
     && rm -rf /var/lib/apt/lists/*
 # JS runtime used by yt-dlp to solve YouTube challenges
 COPY --from=denoland/deno:bin /deno /usr/local/bin/deno

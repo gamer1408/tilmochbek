@@ -25,6 +25,7 @@ from backend.service import execute_dubbing, friendly_error
 from backend.billing import click_enabled, create_click_payment
 from backend.pipeline.quota import (
     PLANS, QuotaError, get_usage, ensure_can_start, check_duration_quota, activate_plan, grant_referral_bonus, REFERRAL_BONUS_VIDEOS,
+    INVITED_BONUS_VIDEOS, REFERRAL_PAID_BONUS_DAYS, RENEW_DISCOUNT_PCT, price_for, discount_active,
 )
 
 logger = logging.getLogger("Tilmochbek-TelegramBot")
@@ -144,14 +145,72 @@ async def get_or_create_telegram_user(tg_user: types.User, start_arg: Optional[s
         if start_arg and start_arg.startswith("ref_") and start_arg[4:].isdigit():
             referrer_id = int(start_arg[4:])
         full_name = f"{tg_user.first_name or ''} {tg_user.last_name or ''}".strip() or "Telegram Foydalanuvchi"
+        if referrer_id and not (await db.execute(select(User.id).where(User.id == referrer_id))).scalar_one_or_none():
+            referrer_id = None  # mavjud bo'lmagan havola
         new_user = User(email=None, full_name=full_name, telegram_id=tg_user.id,
-                        telegram_username=tg_user.username, referred_by=referrer_id)
+                        telegram_username=tg_user.username, referred_by=referrer_id,
+                        bonus_videos=INVITED_BONUS_VIDEOS if referrer_id else 0)
         db.add(new_user)
         await db.commit()
         await db.refresh(new_user)
         if referrer_id and referrer_id != new_user.id:
             await grant_referral_bonus(db, referrer_id)
         return new_user
+
+
+# ---------- bonus va chegirma xabarlari ----------
+
+async def notify_referral_reward(inviter: User, friend: User):
+    if not bot or not inviter or not inviter.telegram_id:
+        return
+    fname = esc(friend.full_name or "do'stingiz")
+    try:
+        await bot.send_message(
+            inviter.telegram_id,
+            f"🎉 <b>Bonus!</b> Siz taklif qilgan do'stingiz ({fname}) tarif sotib oldi.\n"
+            f"💎 Sizga <b>{REFERRAL_PAID_BONUS_DAYS} kun bepul</b> qo'shildi: <b>{PLANS[inviter.plan]['name']}</b> tarifi "
+            f"{inviter.plan_expires_at:%Y-%m-%d} gacha.\n\nYana do'st taklif qilish: /taklif",
+            parse_mode=ParseMode.HTML, reply_markup=main_keyboard())
+    except Exception as e:
+        logger.warning(f"Referral reward message failed: {e}")
+
+
+def _renew_offer_text(user: User, pct: int) -> str:
+    lines = [f"⏳ <b>Tarifingiz {user.plan_expires_at + __import__('datetime').timedelta(hours=5):%d.%m} kuni tugaydi.</b>\n",
+             f"🎁 Faqat siz uchun: keyingi <b>24 soat</b> ichida uzaytirsangiz <b>−{pct}% chegirma</b>:\n"]
+    for p in PLANS.values():
+        if p["price"]:
+            new = price_for(user, p["key"])
+            lines.append(f"• {p['name']}: <s>{p['price']:,}</s> → <b>{new:,} so'm</b>".replace(",", " "))
+    lines.append("\nChegirma 24 soatdan keyin o'z-o'zidan bekor bo'ladi. 👇")
+    return "\n".join(lines)
+
+
+async def renew_offer_loop(interval_s: int = 1800):
+    """Har 30 daqiqada: tarifi 2-3 kun ichida tugaydiganlarga bir martalik 24 soatlik chegirma."""
+    import datetime as _dt
+    while True:
+        try:
+            now = _dt.datetime.utcnow()
+            async with get_db_context() as db:
+                rows = (await db.execute(select(User).where(
+                    User.plan != "free", User.plan_expires_at > now + _dt.timedelta(days=2),
+                    User.plan_expires_at <= now + _dt.timedelta(days=3)))).scalars().all()
+                for u in rows:
+                    if not u.telegram_id or (u.renew_offer_for and u.renew_offer_for == u.plan_expires_at):
+                        continue
+                    u.discount_pct = RENEW_DISCOUNT_PCT
+                    u.discount_until = now + _dt.timedelta(hours=24)
+                    u.renew_offer_for = u.plan_expires_at
+                    await db.commit()
+                    try:
+                        await bot.send_message(u.telegram_id, _renew_offer_text(u, RENEW_DISCOUNT_PCT),
+                                               parse_mode=ParseMode.HTML, reply_markup=plans_keyboard())
+                    except Exception as e:
+                        logger.warning(f"Renew offer not sent to {u.telegram_id}: {e}")
+        except Exception as e:
+            logger.error(f"renew_offer_loop error: {e}")
+        await asyncio.sleep(interval_s)
 
 
 # ---------- hamkorlik (waitlist) ----------
@@ -491,10 +550,13 @@ async def handle_buy_callback(query: types.CallbackQuery):
         await tg_payments.show_manual(query, plan_key)
         return
     p = PLANS[plan_key]
+    amount = price_for(user, plan_key)
     await query.answer()
     await safe_edit(
         query.message,
-        f"💎 <b>{p['name']}</b> — <b>{p['price']:,} so'm</b>\n{p['videos']} ta video / {p['days']} kun\n\n"
+        f"💎 <b>{p['name']}</b> — <b>{amount:,} so'm</b>"
+        + (f" <s>{p['price']:,}</s> (−{discount_active(user)}%)" if amount != p['price'] else "")
+        + f"\n{p['videos']} ta video / {p['days']} kun\n\n"
         "To'lov usulini tanlang:".replace(",", " "),
         parse_mode=ParseMode.HTML,
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[
@@ -554,8 +616,12 @@ async def handle_referral_command(message: types.Message):
     user = await get_or_create_telegram_user(message.from_user)
     link = f"https://t.me/{TELEGRAM_BOT_USERNAME}?start=ref_{user.id}"
     await message.answer(
-        f"🎁 <b>Do'stingizni taklif qiling</b> — har bir yangi foydalanuvchi uchun +{REFERRAL_BONUS_VIDEOS} bepul video!\n\n"
-        f"Sizning havolangiz:\n{link}",
+        "🎁 <b>Do'stlaringizni taklif qiling va bonus oling</b>\n\n"
+        f"👤 Do'stingiz havolangiz orqali kirsa: sizga <b>+{REFERRAL_BONUS_VIDEOS} video</b>, unga ham <b>+{INVITED_BONUS_VIDEOS} video</b> sovg'a\n"
+        f"💎 Do'stingiz birinchi marta tarif sotib olsa: sizga <b>{REFERRAL_PAID_BONUS_DAYS} kun bepul</b> "
+        "(bepul foydalanuvchiga «Haftalik» tarif yoqiladi, pullik tarifingiz bo'lsa, unga +7 kun qo'shiladi)\n"
+        "🔁 Har bir to'lovchi do'st uchun yana bir hafta. Cheklov yo'q!\n\n"
+        f"🔗 Sizning havolangiz:\n{link}",
         parse_mode=ParseMode.HTML, reply_markup=back_kb("home", "🏠 Bosh menyu"),
     )
 
@@ -1024,13 +1090,14 @@ async def start_telegram_bot():
                 types.BotCommand(command="tarix", description="Videolarim va yuklab olish havolalari"),
                 types.BotCommand(command="profil", description="Mening hisobim"),
                 types.BotCommand(command="tavsiya", description="Tavsiyalar: siz ochgan videolar"),
-                types.BotCommand(command="taklif", description="Do'st taklif qilish (+1 video)"),
+                types.BotCommand(command="taklif", description="Do'st taklif qilish: bonus video va bepul hafta"),
                 types.BotCommand(command="yordam", description="Qo'llanma"),
             ])
         except Exception as e:
             logger.warning(f"set_my_commands failed: {e}")
         logger.info(f"Starting Telegram bot polling (@{TELEGRAM_BOT_USERNAME})...")
         bot_task = asyncio.create_task(dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types()))
+        asyncio.create_task(renew_offer_loop())
     except Exception as e:
         logger.error(f"Failed to start Telegram bot: {e}")
 

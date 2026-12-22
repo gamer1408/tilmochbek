@@ -56,7 +56,8 @@ async def create_click_payment(db: AsyncSession, user: User, plan_key: str) -> T
         raise ValueError("Click ulanmagan.")
     if plan_key not in PLANS or plan_key == "free":
         raise ValueError("Noto'g'ri tarif.")
-    payment = Payment(id=uuid.uuid4().hex[:24], user_id=user.id, plan=plan_key, amount=int(PLANS[plan_key]["price"]))
+    from backend.pipeline.quota import price_for
+    payment = Payment(id=uuid.uuid4().hex[:24], user_id=user.id, plan=plan_key, amount=price_for(user, plan_key))
     db.add(payment)
     await db.commit()
     return payment, pay_url(payment)
@@ -149,6 +150,14 @@ async def handle_click(db: AsyncSession, f: Dict[str, str]) -> Dict[str, Any]:
     await activate_plan(db, user, payment.plan)  # commits payment + plan atomically
     logger.info(f"Payment {payment.id} paid: user {user.id} -> {payment.plan}")
     await _notify_paid(user, payment.plan)
+    try:
+        from backend.pipeline.quota import reward_referrer_on_payment
+        inviter = await reward_referrer_on_payment(db, user)
+        if inviter:
+            from backend.telegram_bot import notify_referral_reward
+            await notify_referral_reward(inviter, user)
+    except Exception as e:
+        logger.warning(f"Referral reward notify failed: {e}")
     return _reply(f, OK, merchant_confirm_id=payment.prepare_id)
 
 

@@ -101,6 +101,87 @@ def cleanup_temp_files(
                     pass
 
 
+
+# ---------- O'zbekcha subtitr (videoga "kuydirilgan", har doim bir joyda, bir xil shriftda) ----------
+SUB_FONT = os.getenv("SUB_FONT", "DejaVu Sans")
+SUB_MAX_CHARS = 84  # bir ekranda ko'pi bilan ~2 qator
+
+
+def subtitles_enabled() -> bool:
+    return os.getenv("SUBTITLES", "on").lower() not in ("off", "0", "no")
+
+
+def _probe_size(video_path: str):
+    try:
+        d, base = os.path.split(FFMPEG_PATH)
+        probe = os.path.join(d, base.lower().replace("ffmpeg", "ffprobe")) if d else "ffprobe"
+        out = subprocess.run([probe,
+                              "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height",
+                              "-of", "csv=p=0:s=x", video_path], capture_output=True, text=True, timeout=30).stdout.strip()
+        w, h = out.split("x")[:2]
+        return int(w), int(h)
+    except Exception:
+        return 1280, 720
+
+
+def _ass_time(t: float) -> str:
+    t = max(0.0, t)
+    h, rem = divmod(t, 3600)
+    m, sec = divmod(rem, 60)
+    return f"{int(h)}:{int(m):02d}:{sec:05.2f}"
+
+
+def _chunks(text: str, limit: int = SUB_MAX_CHARS):
+    words, out, cur = text.split(), [], ""
+    for w in words:
+        if cur and len(cur) + 1 + len(w) > limit:
+            out.append(cur)
+            cur = w
+        else:
+            cur = f"{cur} {w}".strip()
+    if cur:
+        out.append(cur)
+    return out
+
+
+def build_ass(segments: List[Dict[str, Any]], width: int, height: int, path: str) -> int:
+    """Tarjima matnidan .ass subtitr fayli. Uzun gap ekranlarga bo'linadi (vaqt belgilar soniga qarab)."""
+    short = min(width, height)
+    fs = max(18, int(short * 0.048))
+    margin_v = int(height * (0.06 if height > width else 0.05))
+    margin_h = int(width * 0.08)
+    head = (
+        "[Script Info]\nScriptType: v4.00+\nWrapStyle: 0\nScaledBorderAndShadow: yes\n"
+        f"PlayResX: {width}\nPlayResY: {height}\n\n"
+        "[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, "
+        "Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, "
+        "Alignment, MarginL, MarginR, MarginV, Encoding\n"
+        f"Style: Uz,{SUB_FONT},{fs},&H00FFFFFF,&H00FFFFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,"
+        f"{max(2, fs // 12)},0,2,{margin_h},{margin_h},{margin_v},1\n\n"
+        "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+    )
+    lines, n = [], 0
+    for seg in segments:
+        text = (seg.get("translated_text") or "").replace("\n", " ").strip()
+        if not text:
+            continue
+        start = float(seg.get("start", 0.0))
+        dur = float(seg.get("speech_duration") or 0) or (float(seg.get("end", start + 2)) - start)
+        dur = max(0.8, dur)
+        parts = _chunks(text)
+        total = sum(len(p) for p in parts) or 1
+        t = start
+        for p in parts:
+            d = dur * len(p) / total
+            safe = p.replace("{", "(").replace("}", ")")
+            lines.append(f"Dialogue: 0,{_ass_time(t)},{_ass_time(t + d)},Uz,,0,0,0,,{safe}")
+            t += d
+            n += 1
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(head + "\n".join(lines) + "\n")
+    return n
+
+
 def process_dubbed_video(
     video_path: str,
     segments: List[Dict[str, Any]],
@@ -169,19 +250,36 @@ def process_dubbed_video(
         f"[bg][voice]amix=inputs=2:duration=first:dropout_transition=2[aout]"
     )
 
-    def _cmd(flt, vcodec):
-        c = [FFMPEG_PATH, "-y", "-i", video_path, "-i", full_uzbek_audio_path, "-filter_complex", flt,
-             "-map", "0:v?", "-map", "[aout]", "-c:v"] + vcodec + ["-c:a", "aac", "-b:a", "192k", output_path]
+    # Subtitr: videoni qayta kodlash kerak (biroz sekinroq). Yiqilsa, subtitrsiz eski tez yo'lga o'tiladi.
+    sub_ok = False
+    if subtitles_enabled():
+        try:
+            w, h = _probe_size(video_path)
+            sub_ok = build_ass(valid_speech_segments, w, h, str(Path(job_dir) / "subs.ass")) > 0
+        except Exception as e:
+            logger.warning(f"Subtitr tayyorlanmadi: {e}")
+    sub_vcodec = ["libx264", "-preset", os.getenv("SUB_PRESET", "veryfast"), "-crf", "23", "-pix_fmt", "yuv420p"]
+
+    def _cmd(flt, vcodec, subs=False):
+        vmap = "0:v?"
+        if subs:
+            flt = flt + ";[0:v]ass=subs.ass[vout]"   # nisbiy yo'l: cwd=job_dir (Windows "C:" muammosidan qochish)
+            vmap = "[vout]"
+        out = os.path.abspath(output_path)
+        c = [FFMPEG_PATH, "-y", "-i", os.path.abspath(video_path), "-i", os.path.abspath(full_uzbek_audio_path),
+             "-filter_complex", flt, "-map", vmap, "-map", "[aout]", "-c:v"] + vcodec + \
+            ["-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", out]
         return c
 
-    attempts = [
-        (filter_complex, ["copy"]),
-        (simple_filter, ["copy"]),
-        (simple_filter, ["libx264", "-preset", "ultrafast"]),
+    attempts = ([(filter_complex, sub_vcodec, True)] if sub_ok else []) + [
+        (filter_complex, ["copy"], False),
+        (simple_filter, ["copy"], False),
+        (simple_filter, ["libx264", "-preset", "ultrafast"], False),
     ]
     last_err = ""
-    for flt, vcodec in attempts:
-        res = subprocess.run(_cmd(flt, vcodec), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    for flt, vcodec, subs in attempts:
+        res = subprocess.run(_cmd(flt, vcodec, subs), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                             cwd=str(job_dir))
         if res.returncode == 0:
             break
         last_err = res.stderr[-400:]
