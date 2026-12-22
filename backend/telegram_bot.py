@@ -102,7 +102,8 @@ def main_keyboard() -> InlineKeyboardMarkup:
     rows = [[
         InlineKeyboardButton(text="💎 Tariflar", callback_data="show_plans"),
         InlineKeyboardButton(text="ℹ️ Qo'llanma", callback_data="show_help"),
-    ], [InlineKeyboardButton(text="📂 Videolarim", callback_data="history"),
+    ], [InlineKeyboardButton(text="🎁 TOP-10 darslar", callback_data="top10")],
+        [InlineKeyboardButton(text="📂 Videolarim", callback_data="history"),
         InlineKeyboardButton(text="⭐ Tavsiyalar", callback_data="show_recs")],
         [InlineKeyboardButton(text="🤝 Hamkorlik", callback_data="partner")]]
     if is_public_url(PUBLIC_BASE_URL):
@@ -393,15 +394,17 @@ async def handle_waitlist_admin(message: types.Message):
 # ---------- commands ----------
 
 def start_text(user: User, usage: dict) -> str:
+    left = int(usage.get("videos_remaining") or 0)
+    if usage.get("plan") in (None, "free") and left > 0 and not (user.total_dubbed_seconds or 0):
+        gift = "🎁 Birinchi video bizdan bepul: natijani ko'ring, keyin qaror qiling."
+    else:
+        gift = f"🎁 Qolgan videolar: <b>{left}</b> ({esc(usage['plan_name'])})"
     return (
         f"👋 <b>Assalomu alaykum, {esc(user.full_name)}!</b>\n\n"
-        "🎬 <b>Tilmochbek</b> — YouTube videolarni sun'iy intellekt yordamida <b>o'zbek tiliga</b> "
-        "tabiiy ovozda dublyaj qiladi.\n\n"
-        "📌 <b>Qanday ishlaydi?</b>\n"
-        "1️⃣ YouTube havolasini yuboring\n"
-        "2️⃣ Ovozni tanlang (erkak yoki ayol)\n"
-        "3️⃣ Tayyor dublyaj qilingan videoni oling\n\n"
-        f"🎁 Qolgan videolar: <b>{usage['videos_remaining']}</b> ({esc(usage['plan_name'])})\n"
+        "Dunyoning eng yaxshi darslari ingliz tilida. Siz esa ularni <b>bugunoq o'zbek tilida</b> ko'rasiz.\n\n"
+        "🎬 YouTube havolasini tashlang: bir necha daqiqadan keyin video o'zbekcha gapiradi, pastda subtitr bilan.\n"
+        f"{gift}\n\n"
+        "👇 Qayerdan boshlashni bilmayapsizmi? TOP-10 tayyor darsni oching.\n"
         "Buyruqlar: /tarif · /tarix · /profil · /taklif · /yordam"
     )
 
@@ -468,6 +471,15 @@ async def handle_start_command(message: types.Message):
         pos, total, _new = await _join_waitlist(message.from_user, "sayt")
         await message.answer(PARTNER_TEXT, parse_mode=ParseMode.HTML)
         await message.answer(_joined_text(pos, total), reply_markup=partner_keyboard(pos), parse_mode=ParseMode.HTML)
+        return
+    if arg0 == "top10":
+        # reels/postdagi sovg'a havolasi: t.me/bot?start=top10
+        user = await get_or_create_telegram_user(message.from_user)
+        from backend import funnel
+        async with get_db_context() as db:
+            usage = await get_usage(db, user)
+        await message.answer(start_text(user, usage), reply_markup=main_keyboard(), parse_mode=ParseMode.HTML)
+        await funnel.send_top10(message)
         return
     if arg0.startswith("t_"):
         # kanaldagi «Butun darsni o'zbekcha eshit» tugmasi: t.me/bot?start=t_<tasodifiy ID>[__manba]
@@ -792,6 +804,8 @@ async def process_job(chat_id: int, status_msg: types.Message, source: str, is_y
         else:
             await safe_edit(status_msg, f"{caption}\n\n⚠️ Video 50 MB dan katta. Uni veb-saytdan yuklab oling.",
                             parse_mode=ParseMode.HTML)
+        from backend import funnel
+        _spawn(funnel.maybe_invite_quiz(chat_id, getattr(user, "id", None)))
     except Exception as e:
         await safe_edit(status_msg, f"❌ {esc(friendly_error(e))}", parse_mode=ParseMode.HTML)
     finally:
@@ -850,6 +864,8 @@ async def _deliver_cached(msg: types.Message, user: User, url: str, gender: str)
         await safe_edit(msg, f"✅ <b>{esc(title[:200])}</b>\n⏱ {float(cached.get('duration') or 0) / 60:.1f} daqiqa · 🎙 Tilmochbek\n\n"
                              f"Bu video avval tayyorlangan edi, shuning uchun darrov tayyor va limitingizdan ayirilmadi.\n{_link_note()}",
                         parse_mode=ParseMode.HTML, reply_markup=kb)
+        from backend import funnel
+        _spawn(funnel.maybe_invite_quiz(msg.chat.id, user.id))
         return True
     except Exception as e:
         logger.warning(f"cached delivery failed: {e}")
@@ -1051,7 +1067,7 @@ def setup_handlers(d: Dispatcher):
     d.message.register(handle_help_command, Command("yordam", "help"))
     d.message.register(handle_activate_command, Command("activate"))
     d.message.register(handle_id_command, Command("id"))
-    d.message.register(handle_recs_command, Command("tavsiya", "tavsiyalar", "top"))
+    d.message.register(handle_recs_command, Command("tavsiya", "tavsiyalar"))
     d.message.register(handle_history_command, Command("tarix", "videolarim"))
     d.callback_query.register(handle_history_callback, F.data == "history")
     d.callback_query.register(handle_recs_callback, F.data.in_({"show_recs", "show_top"}))
@@ -1061,8 +1077,9 @@ def setup_handlers(d: Dispatcher):
     d.message.register(handle_waitlist_admin, Command("waitlist"))
     d.callback_query.register(handle_partner_callback, F.data == "partner")
     d.callback_query.register(handle_partner_join_callback, F.data == "partner_wl")
-    from backend import tg_payments
+    from backend import tg_payments, funnel
     tg_payments.register(d)
+    funnel.register(d)
     d.callback_query.register(handle_login_callback, F.data.startswith("tgl:"))
     d.callback_query.register(handle_home_callback, F.data == "home")
     d.callback_query.register(handle_profile_callback, F.data == "profile")
@@ -1089,6 +1106,7 @@ async def start_telegram_bot():
                 types.BotCommand(command="tarif", description="Tariflar va to'lov"),
                 types.BotCommand(command="tarix", description="Videolarim va yuklab olish havolalari"),
                 types.BotCommand(command="profil", description="Mening hisobim"),
+                types.BotCommand(command="top", description="TOP-10: eng ko'p ochilgan darslar o'zbekcha"),
                 types.BotCommand(command="tavsiya", description="Tavsiyalar: siz ochgan videolar"),
                 types.BotCommand(command="taklif", description="Do'st taklif qilish: bonus video va bepul hafta"),
                 types.BotCommand(command="yordam", description="Qo'llanma"),
@@ -1098,6 +1116,8 @@ async def start_telegram_bot():
         logger.info(f"Starting Telegram bot polling (@{TELEGRAM_BOT_USERNAME})...")
         bot_task = asyncio.create_task(dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types()))
         asyncio.create_task(renew_offer_loop())
+        from backend import funnel
+        asyncio.create_task(funnel.followup_loop())
     except Exception as e:
         logger.error(f"Failed to start Telegram bot: {e}")
 

@@ -267,6 +267,9 @@ async def handle_pay_callback(query: types.CallbackQuery):
             await tb.notify_referral_reward(inviter, user)
         except Exception as e:
             logger.warning(f"Referral reward notify failed: {e}")
+    if action == "ok" and user:
+        from backend import funnel
+        await funnel.after_payment(user.id)
 
     who = _admin_name(query)
     plan_name = PLANS[pay.plan]["name"]

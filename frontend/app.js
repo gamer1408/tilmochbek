@@ -29,7 +29,7 @@
   function showGuest() {
     $("loginBtn").classList.remove("hidden"); $("userBox").classList.add("hidden");
     $("videolarim").classList.add("hidden");
-    $("quotaNote").textContent = "Kirgandan keyin bepul sinov: haftasiga 1 ta video.";
+    $("quotaNote").textContent = "Birinchi video bepul: natijani ko'ring, keyin qaror qiling.";
   }
   function showUser(d) {
     const u = d.user, q = d.usage || {};
@@ -71,6 +71,12 @@
   function closeMenu() { $("userMenu").classList.add("hidden"); }
 
   /* ---------- tariflar ---------- */
+  const PITCH = {
+    free: "Birinchi darsingiz bizdan: natijani ko'ring, keyin qaror qiling.",
+    weekly: "Bir hafta, 10 ta dars. Bitta tushlik narxiga yangi soha bilan tanishing.",
+    monthly: "Har kuni bitta yangi bilim: bir oyda 35 ta dunyo darajasidagi dars.",
+    vip: "Kuniga 2 ta dars, 2 soatlik ma'ruzalar ham: kanal, o'quvchilar va jiddiy o'rganish uchun.",
+  };
   function renderPlans() {
     const g = $("plans"); if (!cfg.plans) return;
     g.innerHTML = cfg.plans.map((p) => `
@@ -79,6 +85,7 @@
         <h3>${esc(p.name)}</h3>
         <div class="old">${p.old_price ? money(p.old_price) + " so'm" : ""}</div>
         <div class="price">${p.price ? money(p.price) : "Bepul"} <small>${p.price ? "so'm" : ""}</small></div>
+        ${PITCH[p.key] ? `<p class="pitch">${PITCH[p.key]}</p>` : ""}
         <ul><li>${p.videos} ta video / ${p.days} kun</li><li>Har biri ${p.max_minutes} daqiqagacha</li><li>Erkak va ayol ovozi</li><li>Sayt va Telegram bot</li></ul>
         ${p.price ? `<button class="btn btn-line" data-plan="${esc(p.key)}" type="button">Sotib olish</button>` : `<span class="note">Kirgan zahoti yoqiladi</span>`}
       </div>`).join("");

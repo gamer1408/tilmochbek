@@ -25,6 +25,15 @@ class User(Base):
     discount_pct = Column(Integer, default=0)            # tarif tugashidan oldingi chegirma
     discount_until = Column(DateTime, nullable=True)
     renew_offer_for = Column(DateTime, nullable=True)    # qaysi tugash sanasi uchun taklif yuborilgan
+    # sotuv voronkasi: 3 savol, birinchi xarid bonusi, kuzatuv xabarlari
+    quiz_goal = Column(String(16), nullable=True)        # study | work | biz | channel
+    quiz_volume = Column(String(8), nullable=True)       # 1 | 4 | 10 | 30 (oyiga video)
+    quiz_topic = Column(String(16), nullable=True)       # biz | self | it | sci | other
+    quiz_at = Column(DateTime, nullable=True)
+    quiz_asked_at = Column(DateTime, nullable=True)
+    call_requested_at = Column(DateTime, nullable=True)
+    first_offer_until = Column(DateTime, nullable=True)  # 24 soat ichida birinchi xarid: +3 video
+    followup_stage = Column(Integer, default=0)          # 0..3: 1/3/7-kun xabarlari
     created_at = Column(DateTime, default=datetime.datetime.utcnow)
 
     jobs = relationship("DubJob", back_populates="user", cascade="all, delete-orphan")

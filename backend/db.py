@@ -97,10 +97,21 @@ def run_sqlite_migrations():
                 ("discount_pct", "ALTER TABLE users ADD COLUMN discount_pct INTEGER DEFAULT 0"),
                 ("discount_until", "ALTER TABLE users ADD COLUMN discount_until DATETIME"),
                 ("renew_offer_for", "ALTER TABLE users ADD COLUMN renew_offer_for DATETIME"),
+                ("quiz_goal", "ALTER TABLE users ADD COLUMN quiz_goal VARCHAR(16)"),
+                ("quiz_volume", "ALTER TABLE users ADD COLUMN quiz_volume VARCHAR(8)"),
+                ("quiz_topic", "ALTER TABLE users ADD COLUMN quiz_topic VARCHAR(16)"),
+                ("quiz_at", "ALTER TABLE users ADD COLUMN quiz_at DATETIME"),
+                ("quiz_asked_at", "ALTER TABLE users ADD COLUMN quiz_asked_at DATETIME"),
+                ("call_requested_at", "ALTER TABLE users ADD COLUMN call_requested_at DATETIME"),
+                ("first_offer_until", "ALTER TABLE users ADD COLUMN first_offer_until DATETIME"),
+                ("followup_stage", "ALTER TABLE users ADD COLUMN followup_stage INTEGER DEFAULT 0"),
             ]:
                 if col not in user_cols:
                     cursor.execute(ddl)
                     logger.info(f"Added users.{col} column")
+                    if col == "followup_stage":
+                        # eski foydalanuvchilarga kuzatuv xabarlari yuborilmaydi (faqat yangi kelganlarga)
+                        cursor.execute("UPDATE users SET followup_stage = 3")
             conn.commit()
 
         # partner_waitlist: keyin qo'shilgan ustunlar

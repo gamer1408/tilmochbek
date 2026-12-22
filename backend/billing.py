@@ -158,6 +158,11 @@ async def handle_click(db: AsyncSession, f: Dict[str, str]) -> Dict[str, Any]:
             await notify_referral_reward(inviter, user)
     except Exception as e:
         logger.warning(f"Referral reward notify failed: {e}")
+    try:
+        from backend import funnel
+        await funnel.after_payment(user.id)
+    except Exception as e:
+        logger.warning(f"First offer bonus failed: {e}")
     return _reply(f, OK, merchant_confirm_id=payment.prepare_id)
 
 

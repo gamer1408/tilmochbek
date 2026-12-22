@@ -99,6 +99,7 @@ h1 em{font-style:normal;color:var(--red)}
 .plan{position:relative;background:var(--paper);border:2px solid var(--ink);border-radius:var(--r);padding:20px;display:flex;flex-direction:column;gap:6px}
 .plan.hot{background:var(--ink);color:var(--bg);box-shadow:6px 6px 0 var(--red)}
 .plan h3{font-size:18px}
+.plan .pitch{font-size:14px;font-weight:600;line-height:1.4;margin:6px 0 0}
 .price{font-size:30px;font-weight:800;letter-spacing:-.03em;margin-top:6px}
 .price small{font-size:14px;font-weight:500;opacity:.7}
 .old{text-decoration:line-through;opacity:.55;font-size:13px;min-height:19px}
