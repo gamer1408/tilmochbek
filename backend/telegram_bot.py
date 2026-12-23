@@ -64,6 +64,7 @@ TG_DOWNLOAD_LIMIT = 20 * 1024 * 1024        # Bot API: files up to 20 MB can be 
 PENDING_TTL = 600
 
 _pending: Dict[str, Tuple[str, int, float]] = {}   # token -> (url, telegram_user_id, created)
+_pending_link: Dict[str, Optional[int]] = {}        # token -> LinkEvent.id (havolalar jurnali)
 _busy_users: Set[int] = set()
 _tasks: Set[asyncio.Task] = set()
 
@@ -498,7 +499,7 @@ async def handle_start_command(message: types.Message):
         usage = await get_usage(db, user)
     await message.answer(start_text(user, usage), reply_markup=main_keyboard(), parse_mode=ParseMode.HTML)
     if url:
-        await _offer_voice(message, user, url)
+        await _offer_voice(message, user, url, source="kanal")
 
 
 async def handle_home_callback(query: types.CallbackQuery):
@@ -675,25 +676,31 @@ async def handle_youtube_message(message: types.Message):
     await _offer_voice(message, user, match.group(1))
 
 
-async def _offer_voice(message: types.Message, user: User, url: str):
+async def _offer_voice(message: types.Message, user: User, url: str, source: str = "bot"):
     """Havola qabul qilindi: limitni tekshiradi va ovoz tanlashni so'raydi (Telegram kanal tugmasidan ham shu yerga keladi)."""
+    from backend import funnel
+    link_id = await funnel.log_link(user, url, source)
     try:
         async with get_db_context() as db:
             await ensure_can_start(db, user, 1 if message.from_user.id in _busy_users else 0)
     except QuotaError as e:
         # limit tugagan bo'lsa ham, avval tayyorlangan videoni berish mumkin (limitdan ayirilmaydi)
         if not await _cache_possible(url):
+            await funnel.update_link(link_id, "limit", error=str(e))
             await message.answer(f"⚠️ {esc(str(e))}\n\n{plans_text()}", parse_mode=ParseMode.HTML, reply_markup=plans_keyboard())
             return
     if message.from_user.id in _busy_users:
+        await funnel.update_link(link_id, "busy")
         await message.answer("⏳ Avvalgi videongiz hali tayyorlanmoqda. Tugagach yangisini yuboring.")
         return
 
     now = time.time()
     for k in [k for k, v in _pending.items() if now - v[2] > PENDING_TTL]:
         _pending.pop(k, None)
+        _pending_link.pop(k, None)
     token = uuid.uuid4().hex[:10]
     _pending[token] = (url, message.from_user.id, now)
+    _pending_link[token] = link_id
     await message.reply("🎙 Qaysi ovozda dublyaj qilamiz?", reply_markup=voice_keyboard(token))
 
 
@@ -704,24 +711,29 @@ async def handle_voice_choice(query: types.CallbackQuery):
         await query.answer()
         return
     entry = _pending.pop(token, None)
+    link_id = _pending_link.pop(token, None)
     if not entry or entry[1] != query.from_user.id:
         await query.answer("Havola eskirgan. Qayta yuboring.", show_alert=True)
         return
+    from backend import funnel
     if query.from_user.id in _busy_users:
+        await funnel.update_link(link_id, "busy")
         await query.answer("Avvalgi video tayyorlanmoqda.", show_alert=True)
         return
     await query.answer()
     user = await get_or_create_telegram_user(query.from_user)
     if await _deliver_cached(query.message, user, entry[0], gender):
+        await funnel.update_link(link_id, "cached")
         return
     try:
         async with get_db_context() as db:
             await ensure_can_start(db, user)
     except QuotaError as e:
+        await funnel.update_link(link_id, "limit", error=str(e))
         await query.message.answer(f"⚠️ {esc(str(e))}\n\n{plans_text()}", parse_mode=ParseMode.HTML, reply_markup=plans_keyboard())
         return
     status_msg = await query.message.edit_text("⏳ Dublyaj boshlanmoqda...")
-    _spawn(process_job(query.message.chat.id, status_msg, entry[0], True, user, gender, query.from_user.id))
+    _spawn(process_job(query.message.chat.id, status_msg, entry[0], True, user, gender, query.from_user.id, link_id))
 
 
 async def handle_video_message(message: types.Message):
@@ -736,10 +748,13 @@ async def handle_video_message(message: types.Message):
     if message.from_user.id in _busy_users:
         await message.reply("⏳ Avvalgi videongiz hali tayyorlanmoqda.")
         return
+    from backend import funnel
+    link_id = await funnel.log_link(user, f"fayl: {getattr(media, 'file_name', None) or 'video'}", "fayl")
     try:
         async with get_db_context() as db:
             await ensure_can_start(db, user)
     except QuotaError as e:
+        await funnel.update_link(link_id, "limit", error=str(e))
         await message.answer(f"⚠️ {esc(str(e))}\n\n{plans_text()}", parse_mode=ParseMode.HTML, reply_markup=plans_keyboard())
         return
 
@@ -755,7 +770,7 @@ async def handle_video_message(message: types.Message):
         logger.warning(f"Telegram upload download failed: {e}")
         await safe_edit(status_msg, "❌ Faylni yuklab bo'lmadi. Qayta urinib ko'ring yoki YouTube havolasini yuboring.")
         return
-    _spawn(process_job(message.chat.id, status_msg, local_path, False, user, "male", message.from_user.id))
+    _spawn(process_job(message.chat.id, status_msg, local_path, False, user, "male", message.from_user.id, link_id))
 
 
 def _spawn(coro):
@@ -765,9 +780,11 @@ def _spawn(coro):
 
 
 async def process_job(chat_id: int, status_msg: types.Message, source: str, is_youtube: bool,
-                      user: User, voice_gender: str, tg_id: int):
+                      user: User, voice_gender: str, tg_id: int, link_id: Optional[int] = None):
     _busy_users.add(tg_id)
     job_id = uuid.uuid4().hex
+    from backend import funnel
+    await funnel.update_link(link_id, "started", job_id=job_id)
     labels = {"Navbat": "⏳", "Yuklab olish": "🎬 [1/5]", "AI Transkripsiya": "🎙️ [2/5]", "AI Tarjima": "🌐 [3/5]",
               "Ovoz Sintezi": "🗣️ [4/5]", "Miksing": "🎞️ [5/5]"}
 

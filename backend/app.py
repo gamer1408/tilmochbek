@@ -298,9 +298,12 @@ async def start_dubbing(
     if voice_gender not in ("male", "female"):
         voice_gender = "male"
 
+    from backend import funnel
+    link_id = await funnel.log_link(user, url, "sayt") if user else None
     try:
         await ensure_can_start(db, user, active_jobs_for(user.id) if user else 0)
     except QuotaError as e:
+        await funnel.update_link(link_id, "limit", error=str(e))
         raise HTTPException(status_code=402 if user else 401, detail=str(e))
     user_id = user.id
     prune_jobs()
@@ -310,6 +313,7 @@ async def start_dubbing(
         try:
             check_duration_quota(user, cached.get("duration", 0))
         except QuotaError as e:
+            await funnel.update_link(link_id, "limit", error=str(e))
             raise HTTPException(status_code=402, detail=str(e))
         job_id = uuid.uuid4().hex
         segments = cached.get("segments", [])
@@ -327,6 +331,7 @@ async def start_dubbing(
             thumbnail=cached.get("thumbnail"), segments_json=json.dumps(segments, ensure_ascii=False),
         ))
         await db.commit()
+        await funnel.update_link(link_id, "cached", job_id=job_id)
         return {"job_id": job_id, "status": "completed", "cached": True}
 
     job_id = uuid.uuid4().hex
@@ -335,6 +340,7 @@ async def start_dubbing(
         "title": "Yuklanmoqda...", "video_url": None, "error": None, "message": "Navbatga qo'yildi...",
         "_ts": time.time(),
     }
+    await funnel.update_link(link_id, "started", job_id=job_id)
     task = asyncio.create_task(run_dubbing_pipeline(job_id, url, voice_gender, user_id))
     _background.add(task)
     task.add_done_callback(_background.discard)

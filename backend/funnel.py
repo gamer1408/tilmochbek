@@ -15,7 +15,7 @@ from sqlalchemy import select, func
 
 from backend.config import TEMP_DIR, ADMIN_TELEGRAM_IDS
 from backend.db import get_db_context
-from backend.models import User, DubJob, Payment, Recommendation, UserRecommendation
+from backend.models import User, DubJob, Payment, Recommendation, UserRecommendation, LinkEvent
 from backend.pipeline.quota import PLANS, price_for, effective_plan_key
 
 logger = logging.getLogger("Tilmochbek-Funnel")
@@ -406,6 +406,76 @@ async def followup_loop(interval_s: int = 1800):
         await asyncio.sleep(interval_s)
 
 
+# ---------- havolalar jurnali: har bir yuborilgan video havolasi va uning taqdiri ----------
+
+ABANDON_MINUTES = 10
+LINK_STATUS = {
+    "received": "Ovoz tanlanmadi (tashlab ketilgan)",
+    "limit": "Limit tugagan: boshlanmadi",
+    "busy": "Oldingi video tugamagan: boshlanmadi",
+    "cached": "Tayyor (avval tayyorlangan)",
+    "started": "Jarayonda",
+    "completed": "Tayyor",
+    "failed": "Xato",
+}
+
+
+async def log_link(user: Optional[User], url: str, source: str, status: str = "received",
+                   job_id: Optional[str] = None, error: Optional[str] = None) -> Optional[int]:
+    """Yangi havola yozuvi. Xato bo'lsa ham asosiy ishni to'xtatmaydi. Qaytaradi: yozuv ID."""
+    try:
+        key, _ = video_key(url)
+        async with get_db_context() as db:
+            ev = LinkEvent(user_id=getattr(user, "id", None), telegram_id=getattr(user, "telegram_id", None),
+                           url=(url or "")[:1000], video_key=key[:120], source=source[:16], status=status,
+                           job_id=job_id, error=(error or "")[:500] or None)
+            db.add(ev)
+            await db.commit()
+            return ev.id
+    except Exception as e:
+        logger.warning(f"log_link failed: {e}")
+        return None
+
+
+async def update_link(link_id: Optional[int], status: Optional[str] = None, job_id: Optional[str] = None,
+                      error: Optional[str] = None):
+    if not link_id:
+        return
+    try:
+        async with get_db_context() as db:
+            ev = await db.get(LinkEvent, link_id)
+            if not ev:
+                return
+            if status:
+                ev.status = status
+            if job_id:
+                ev.job_id = job_id
+            if error:
+                ev.error = error[:500]
+            ev.updated_at = utcnow()
+            await db.commit()
+    except Exception as e:
+        logger.warning(f"update_link failed: {e}")
+
+
+def link_outcome(ev: LinkEvent, job: Optional[DubJob], now: Optional[datetime.datetime] = None) -> Tuple[str, str]:
+    """(holat kodi, o'zbekcha izoh) — DubJob natijasi bilan birga."""
+    now = now or utcnow()
+    st = ev.status or "received"
+    if st == "started":
+        if job is not None and job.status == "completed":
+            st = "completed"
+        elif job is not None and job.status == "failed":
+            st = "failed"
+    if st == "received" and ev.created_at and now - ev.created_at < datetime.timedelta(minutes=ABANDON_MINUTES):
+        return "waiting", "Ovoz tanlanishi kutilmoqda"
+    label = LINK_STATUS.get(st, st)
+    err = (job.error if job is not None and job.error else ev.error) or ""
+    if st == "failed" and err:
+        label += ": " + err[:120]
+    return st, label
+
+
 # ---------- /feed: barcha so'ralgan videolar va statistika (Excel) ----------
 
 _YT_ID = re.compile(r"(?:v=|youtu\.be/|shorts/|live/|embed/)([\w\-]{6,20})")
@@ -450,6 +520,7 @@ async def build_feed_xlsx() -> Tuple[str, Dict[str, int]]:
         jobs = (await db.execute(select(DubJob).order_by(DubJob.created_at.desc()))).scalars().all()
         pays = (await db.execute(select(Payment).where(Payment.status == "paid"))).scalars().all()
         recs = (await db.execute(select(Recommendation))).scalars().all()
+        links = (await db.execute(select(LinkEvent).order_by(LinkEvent.created_at.desc()))).scalars().all()
         rec_opens = dict((await db.execute(select(UserRecommendation.rec_id, func.count(UserRecommendation.id))
                                            .group_by(UserRecommendation.rec_id))).all())
 
@@ -489,6 +560,29 @@ async def build_feed_xlsx() -> Tuple[str, Dict[str, int]]:
                 v["goals"].append(_label(GOALS, u.quiz_goal))
                 v["topics"].append(_label(TOPICS, u.quiz_topic))
                 v["plans"].append("to'lagan" if u.id in paid_by_user else "bepul")
+
+    # Havolalar jurnali: har bir yuborilgan havola va natijasi
+    job_by_id = {j.id: j for j in jobs}
+    now = utcnow()
+    link_rows, link_stats = [], {}
+    for ev in links:
+        job = job_by_id.get(ev.job_id) if ev.job_id else None
+        code, label = link_outcome(ev, job, now)
+        link_stats[code] = link_stats.get(code, 0) + 1
+        u = users.get(ev.user_id)
+        key, link = video_key(ev.url)
+        if key != "fayl":
+            v = vids.setdefault(key, {"link": link, "title": "", "dur": 0.0, "n": 0, "ok": 0, "fail": 0, "users": set(),
+                                      "first": None, "last": None, "male": 0, "female": 0, "goals": [], "topics": [], "plans": []})
+            v["sent"] = v.get("sent", 0) + 1
+            v["abandoned"] = v.get("abandoned", 0) + (code == "received")
+            v["blocked"] = v.get("blocked", 0) + (code in ("limit", "busy"))
+            v["first"] = min(filter(None, [v["first"], ev.created_at]), default=None)
+            v["last"] = max(filter(None, [v["last"], ev.created_at]), default=None)
+        link_rows.append([_fmt(ev.created_at), u.full_name if u else "", uname(u), ulink(u), ev.telegram_id or "",
+                          link or ev.url, (job.video_title if job else "") or "", ev.source or "", label,
+                          round(float(job.video_duration or 0) / 60, 1) if job else "",
+                          (u.plan or "free") if u else ""])
 
     wb = Workbook()
     head_font, head_fill = Font(bold=True, color="FFFFFF"), PatternFill("solid", fgColor="121212")
@@ -532,6 +626,12 @@ async def build_feed_xlsx() -> Tuple[str, Dict[str, int]]:
         ["Hajm bo'yicha (oyiga)", _counts([VOLUMES.get(u.quiz_volume or "", "") for u in users.values()])],
         ["Mavzu bo'yicha", _counts([_label(TOPICS, u.quiz_topic) for u in users.values()])],
         ["Qo'ng'iroq so'raganlar", sum(1 for u in users.values() if u.call_requested_at)],
+        ["Yuborilgan havolalar (jami)", len(links)],
+        ["  shundan tayyor bo'lgan", link_stats.get("completed", 0) + link_stats.get("cached", 0)],
+        ["  shundan xato bilan tugagan", link_stats.get("failed", 0)],
+        ["  shundan tashlab ketilgan (ovoz tanlanmadi)", link_stats.get("received", 0)],
+        ["  shundan limit yoki band sababli boshlanmagan", link_stats.get("limit", 0) + link_stats.get("busy", 0)],
+        ["  hozir jarayonda yoki kutilmoqda", link_stats.get("started", 0) + link_stats.get("waiting", 0)],
         ["Hisobot vaqti (Toshkent)", _fmt(utcnow())],
     ]
     ws = wb.active
@@ -540,15 +640,22 @@ async def build_feed_xlsx() -> Tuple[str, Dict[str, int]]:
 
     # 2. Videolar
     vrows = []
-    for key, v in sorted(vids.items(), key=lambda kv: (-kv[1]["n"], -len(kv[1]["users"]))):
-        vrows.append([v["link"], v["title"], round(v["dur"] / 60, 1), v["n"], len(v["users"]), v["ok"], v["fail"],
+    for key, v in sorted(vids.items(), key=lambda kv: (-max(kv[1]["n"], kv[1].get("sent", 0)), -len(kv[1]["users"]))):
+        vrows.append([v["link"], v["title"], round(v["dur"] / 60, 1), v.get("sent", 0), v.get("abandoned", 0), v.get("blocked", 0),
+                      v["n"], len(v["users"]), v["ok"], v["fail"],
                       v["male"], v["female"], _fmt(v["first"]), _fmt(v["last"]),
                       _counts(v["plans"]), _counts(v["goals"]), _counts(v["topics"])])
     sheet(wb.create_sheet("Videolar"),
-          ["YouTube havola", "Nomi", "Davomiylik, daq", "Necha marta so'ralgan", "Noyob foydalanuvchilar",
-           "Muvaffaqiyatli", "Xato", "Erkak ovoz", "Ayol ovoz", "Birinchi so'rov", "Oxirgi so'rov",
-           "Kimlar: to'lagan/bepul", "Kimlar: maqsad", "Kimlar: mavzu"],
-          vrows, [32, 44, 10, 10, 10, 10, 8, 8, 8, 16, 16, 20, 30, 30], link_cols=(1,))
+          ["YouTube havola", "Nomi", "Davomiylik, daq", "Havola yuborilgan", "Tashlab ketilgan", "Limit/band",
+           "Tarjima boshlangan", "Noyob foydalanuvchilar", "Muvaffaqiyatli", "Xato", "Erkak ovoz", "Ayol ovoz",
+           "Birinchi marta", "Oxirgi marta", "Kimlar: to'lagan/bepul", "Kimlar: maqsad", "Kimlar: mavzu"],
+          vrows, [32, 44, 10, 10, 10, 9, 10, 10, 10, 8, 8, 8, 16, 16, 20, 30, 30], link_cols=(1,))
+
+    # Havolalar: har bir yuborilgan havola (bot, kanal tugmasi, sayt, fayl) va uning taqdiri
+    sheet(wb.create_sheet("Havolalar"),
+          ["Vaqt (Toshkent)", "Ism", "Username", "Yozish havolasi", "Telegram ID", "Havola", "Video nomi", "Manba",
+           "Natija", "Daqiqa", "Tarif"],
+          link_rows, [16, 22, 16, 28, 14, 32, 40, 8, 40, 8, 9], link_cols=(4, 6))
 
     # 3. So'rovlar (har bir urinish: kim, qachon, nima)
     jrows = []
@@ -609,7 +716,7 @@ async def handle_feed_admin(message: types.Message):
             FSInputFile(path),
             caption=(f"📊 Tilmochbek hisobot\nFoydalanuvchilar: {s['users']} (to'lagan: {s['paying']})\n"
                      f"So'rovlar: {s['jobs']} (muvaffaqiyatli: {s['ok']})\nNoyob videolar: {s['videos']}\n\n"
-                     "Varaqlar: Xulosa · Videolar · So'rovlar · Foydalanuvchilar · Tavsiyalar"))
+                     "Varaqlar: Xulosa · Videolar · Havolalar · So'rovlar · Foydalanuvchilar · Tavsiyalar"))
     finally:
         try:
             os.remove(path)

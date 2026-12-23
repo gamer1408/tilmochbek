@@ -187,3 +187,20 @@ class PartnerWaitlist(Base):
     user_id = Column(Integer, nullable=True)
     source = Column(String(16), default="bot")  # bot | sayt
     created_at = Column(DateTime, default=datetime.datetime.utcnow)
+
+
+class LinkEvent(Base):
+    """Foydalanuvchi yuborgan har bir video havolasi va uning taqdiri (tayyor, xato, tashlab ketilgan, limit)."""
+    __tablename__ = "link_events"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    user_id = Column(Integer, nullable=True, index=True)
+    telegram_id = Column(BigInteger, nullable=True)
+    url = Column(String(1000), nullable=False)
+    video_key = Column(String(120), nullable=True, index=True)
+    source = Column(String(16), default="bot")       # bot | kanal | sayt | fayl
+    status = Column(String(16), default="received")  # received | limit | busy | cached | started
+    job_id = Column(String(64), nullable=True, index=True)
+    error = Column(String(500), nullable=True)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow, index=True)
+    updated_at = Column(DateTime, nullable=True)
