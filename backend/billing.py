@@ -44,7 +44,7 @@ def make_sign(*parts: Any) -> str:
 def pay_url(payment: Payment) -> str:
     params = {
         "service_id": CLICK_SERVICE_ID, "merchant_id": CLICK_MERCHANT_ID, "amount": f"{payment.amount:.2f}",
-        "transaction_param": payment.id, "return_url": PUBLIC_BASE_URL,
+        "transaction_param": payment.id, "return_url": f"{PUBLIC_BASE_URL}/tolov?id={payment.id}",
     }
     if CLICK_MERCHANT_USER_ID:
         params["merchant_user_id"] = CLICK_MERCHANT_USER_ID

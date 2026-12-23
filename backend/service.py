@@ -42,7 +42,7 @@ def friendly_error(exc: Exception) -> str:
     if any(k in text for k in ("private video", "video unavailable", "this video is not available", "removed")):
         return "Video mavjud emas yoki yopiq (private). Boshqa havola yuboring."
     if "sign in to confirm" in text or "confirm you" in text or "bot" in text and "youtube" in text:
-        return "YouTube hozircha bu videoni yuklashga ruxsat bermadi. Birozdan keyin qayta urinib ko'ring yoki videoni faylda veb-saytdan yuklang."
+        return "YouTube hozircha bu videoni yuklashga ruxsat bermadi. Birozdan keyin qayta urinib ko'ring yoki videoni fayl qilib Telegram botga yuboring."
     if "unsupported url" in text or "is not a valid url" in text:
         return "Havola noto'g'ri. To'liq YouTube havolasini yuboring."
     if "live" in text and "stream" in text:

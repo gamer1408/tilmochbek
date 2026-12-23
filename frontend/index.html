@@ -2,222 +2,264 @@
 <html lang="uz">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Tilmochbek — dunyo bilimi, o'zbek tilida</title>
-<meta name="description" content="Ingliz tilini bilmasangiz ham dunyoning eng yaxshi darslarini bugunoq o'zbek tilida ko'ring. YouTube havolasini tashlang: bir necha daqiqada video o'zbekcha gapiradi, subtitr bilan.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Tilmochbek — YouTube videoni o'zbekcha ovoz va subtitrda ko'ring</title>
+<meta name="description" content="YouTube havolasini tashlang, ovozni tanlang: bir necha daqiqada video o'zbekcha gapiradi, pastda subtitr bilan. Birinchi darsingiz bepul.">
 <meta property="og:title" content="Tilmochbek — dunyo bilimi, o'zbek tilida">
 <meta property="og:description" content="YouTube havolasini tashlang: bir necha daqiqada dars o'zbek tilida gapiradi.">
 <meta property="og:type" content="website">
-<meta name="theme-color" content="#EEEAE0">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Crect width='40' height='40' rx='9' fill='%23EEEAE0'/%3E%3Crect x='7' y='9' width='26' height='7' fill='%23121212'/%3E%3Crect x='14' y='16' width='6' height='16' fill='%23121212'/%3E%3Crect x='21' y='16' width='6' height='10' fill='%23EF4B38'/%3E%3C/svg%3E">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;800&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="/static/style.css?v=8.1">
+<meta property="og:image" content="/static/img/og.png">
+<meta name="theme-color" content="#FFFFFF">
+<link rel="icon" type="image/svg+xml" href="/static/img/icon.svg">
+<link rel="apple-touch-icon" href="/static/img/icon-180.png">
+<link rel="preload" href="/static/fonts/montserrat.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/static/style.css?v=10">
 </head>
 <body>
+<a class="skip" href="#asosiy">Asosiy qismga o'tish</a>
 
 <header class="top">
   <div class="wrap bar">
-    <a class="brand" href="#" aria-label="Tilmochbek">
-      <svg class="mark" viewBox="0 0 40 40" aria-hidden="true"><rect x="3" y="5" width="34" height="9" fill="currentColor"/><rect x="11" y="14" width="8" height="22" fill="currentColor"/><rect x="21" y="14" width="8" height="14" fill="#EF4B38"/></svg>
-      <span>tilmochbek</span>
+    <a class="brand" href="/" aria-label="Tilmochbek, bosh sahifa">
+      <svg viewBox="0 0 512 512" aria-hidden="true"><defs><linearGradient id="lg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#38BDF8"/><stop offset="1" stop-color="#0284C7"/></linearGradient></defs><rect width="512" height="512" rx="116" fill="url(#lg)"/><path d="M152 112h208a56 56 0 0 1 56 56v128a56 56 0 0 1-56 56H226l-74 62v-62a56 56 0 0 1-56-56V168a56 56 0 0 1 56-56z" fill="#fff"/><path d="M178 160h156v44h-55v116h-46V204h-55z" fill="#0F172A"/><circle cx="352" cy="296" r="16" fill="#38BDF8"/></svg>
+      <b>Tilmoch<span>bek</span></b>
     </a>
-    <nav class="nav">
+    <nav class="nav" id="navGuest" aria-label="Bo'limlar">
       <a href="#qanday">Qanday ishlaydi</a>
       <a href="#tariflar">Tariflar</a>
       <a href="#hamkorlik">Hamkorlik</a>
-      <a href="#savol">Savollar</a>
+      <a href="#savollar">Savollar</a>
+    </nav>
+    <nav class="nav hidden" id="navUser" aria-label="Bo'limlar">
+      <a href="#videolarim">Videolarim</a>
+      <a href="#top10">TOP-10 darslar</a>
+      <a href="#tariflar">Tariflar</a>
+      <a href="#taklif">Taklif</a>
     </nav>
     <div class="auth">
-      <button id="loginBtn" class="btn btn-ink" type="button">Telegram orqali kirish</button>
-      <div id="userBox" class="user hidden">
-        <button id="userBtn" class="chip" type="button"><span id="userName"></span><b id="userLeft"></b></button>
-        <div id="userMenu" class="menu hidden">
-          <a href="#videolarim" data-close>Videolarim</a>
-          <a href="#tariflar" data-close>Tarifni yangilash</a>
-          <button id="refBtn" type="button">Do'stni taklif qilish</button>
-          <button id="logoutBtn" type="button">Chiqish</button>
+      <button id="loginBtn" class="btn btn-primary btn-sm" type="button">Telegram orqali kirish</button>
+      <div id="userBox" class="auth hidden">
+        <span class="left-pill tnum" id="userLeft"></span>
+        <button id="userBtn" class="user-btn" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="userMenu"><span class="avatar" id="userInitial" aria-hidden="true"></span><span class="uname" id="userName"></span></button>
+        <div id="userMenu" class="menu hidden" role="menu">
+          <div class="menu-head" id="menuHead"></div>
+          <a href="#videolarim" role="menuitem" data-close>Videolarim</a>
+          <a href="#hisobim" role="menuitem" data-close>Hisobim va to'lovlar</a>
+          <a href="#tariflar" role="menuitem" data-close>Tarifni yangilash</a>
+          <a href="#taklif" role="menuitem" data-close>Do'stni taklif qilish</a>
+          <button id="logoutBtn" class="danger" type="button" role="menuitem">Chiqish</button>
         </div>
       </div>
     </div>
   </div>
-  <div class="ornament" aria-hidden="true"></div>
 </header>
 
-<main>
-  <section class="hero wrap">
-    <p class="eyebrow">Dunyo bilimi, o'zbek tilida</p>
-    <h1>Dunyoning eng yaxshi darslari<br><em>endi o'zbek tilida</em></h1>
-    <p class="lead">Ingliz tilini o'rganishga yillar ketadi, bilim esa sizga bugun kerak. YouTube havolasini tashlang: bir necha daqiqada video o'zbekcha gapiradi, pastda subtitr bilan.</p>
+<main id="asosiy">
+  <section class="hero" aria-labelledby="heroTitle">
+    <span class="badge"><i></i>Telegram bot bilan yagona hisob</span>
+    <h1 id="heroTitle" class="display">YouTube videoni o'zbekcha ovoz va subtitrda ko'ring</h1>
+    <p class="lead">Havolani tashlang, ovozni tanlang. Qolganini sun'iy intellekt bajaradi: birinchi darsingiz bepul.</p>
 
-    <form id="dubForm" class="box" autocomplete="off">
+    <form id="dubForm" class="dub" autocomplete="off" novalidate>
       <label class="sr" for="youtubeUrl">YouTube havolasi</label>
-      <input id="youtubeUrl" type="url" inputmode="url" placeholder="https://youtu.be/..." required>
-      <div class="row">
-        <div class="seg" role="radiogroup" aria-label="Ovoz">
-          <label><input type="radio" name="voice" value="male" checked><span>Erkak ovozi</span></label>
-          <label><input type="radio" name="voice" value="female"><span>Ayol ovozi</span></label>
-        </div>
-        <button id="submitBtn" class="btn btn-red" type="submit">Dublyaj qilish</button>
+      <input id="youtubeUrl" name="url" type="url" inputmode="url" placeholder="YouTube havolasini qo'ying…" required>
+      <div class="ctrl">
+        <label class="sr" for="voice">Ovoz</label>
+        <select id="voice" name="voice"><option value="male">Erkak ovozi</option><option value="female">Ayol ovozi</option></select>
+        <button id="submitBtn" class="btn btn-primary" type="submit">Dublyaj qilish</button>
       </div>
-      <p id="quotaNote" class="note">Birinchi video bepul: natijani ko'ring, keyin qaror qiling.</p>
     </form>
+    <div class="perks"><span>Parolsiz kirish</span><span>Ovoz va subtitr</span><span>Tayyor video limitdan ayirilmaydi</span></div>
+    <p id="quotaNote" class="quota tnum">Birinchi video bepul: natijani ko'ring, keyin qaror qiling.</p>
+  </section>
 
-    <section id="progress" class="card hidden" aria-live="polite">
-      <div class="p-head"><strong id="pText">Boshlanmoqda...</strong><span id="pPct">0%</span></div>
-      <div class="bar-track"><div id="pBar" class="bar-fill"></div></div>
+  <!-- jarayon, natija va xatolar -->
+  <div class="panel">
+    <section id="progress" class="card card-soft hidden" aria-live="polite" aria-labelledby="pTitle">
+      <p class="kicker">Dublyaj jarayoni</p>
+      <h2 id="pTitle" class="h3" style="margin:4px 0 16px">Video tayyorlanmoqda</h2>
+      <div class="p-top"><span id="pText" class="sm">Boshlanmoqda…</span><span id="pPct" class="sm tnum" style="color:var(--color-accent);font-weight:600">0%</span></div>
+      <div class="track" role="progressbar" aria-labelledby="pText"><div id="pBar" class="fill"></div></div>
       <ol class="steps">
-        <li data-s="1">Yuklash</li><li data-s="2">Matn</li><li data-s="3">Tarjima</li><li data-s="4">Ovoz</li><li data-s="5">Yig'ish</li>
+        <li><small>Kutilmoqda</small><b>1. Yuklash</b></li><li><small>Kutilmoqda</small><b>2. Matn</b></li><li><small>Kutilmoqda</small><b>3. Tarjima</b></li><li><small>Kutilmoqda</small><b>4. Ovoz</b></li><li><small>Kutilmoqda</small><b>5. Yig'ish</b></li>
       </ol>
-      <p class="note">Oynani yopib qo'yishingiz mumkin: tayyor video «Videolarim»da turadi.</p>
+      <p class="sm faint" style="margin-top:14px">Oynani yopishingiz mumkin: tayyor video «Videolarim»da va Telegram botda turadi.</p>
     </section>
 
-    <section id="result" class="card hidden">
-      <h2 id="rTitle"></h2>
-      <video id="rVideo" controls playsinline preload="metadata"></video>
-      <div class="actions">
-        <a id="rDownload" class="btn btn-ink" href="#" download>Yuklab olish</a>
-        <button id="rCopy" class="btn btn-line" type="button">Havolani nusxalash</button>
-        <button id="rAgain" class="btn btn-line" type="button">Yana video</button>
+    <section id="result" class="hidden" aria-labelledby="rTitle">
+      <p class="kicker">Natija</p>
+      <h2 id="rTitle" class="h2" style="margin:4px 0 20px"></h2>
+      <div class="result">
+        <div>
+          <div class="player"><video id="rVideo" controls playsinline preload="metadata"></video></div>
+          <div class="actions">
+            <a id="rDownload" class="btn btn-primary" href="#" download>Yuklab olish</a>
+            <button id="rCopy" class="btn" type="button">Havolani nusxalash</button>
+            <button id="rAgain" class="btn btn-ghost" type="button">Yana video</button>
+          </div>
+        </div>
+        <aside class="tr-panel" aria-label="Tarjima matni">
+          <div class="tr-head"><h3 class="sm" style="font-weight:700">Tarjima matni</h3><button id="rSegsCopy" class="btn btn-sm" type="button">Nusxalash</button></div>
+          <div class="tr-body" id="rSegs"></div>
+        </aside>
       </div>
-      <p class="note">«Havolani nusxalash» ko'rish sahifasining havolasini beradi: telefonda ham ochiladi, xohlaganingizcha yuklab olinadi.</p>
-      <details class="tr"><summary>Tarjima matni</summary><div id="rSegs"></div></details>
     </section>
-  </section>
 
-  <section id="qanday" class="wrap sec">
-    <h2 class="h2">Qanday ishlaydi</h2>
-    <div class="grid3">
-      <article><span class="num">01</span><h3>Havolani tashlang</h3><p>Ko'rmoqchi bo'lgan darsingiz havolasini joylang va ovozni tanlang. Hech narsa o'rnatish shart emas.</p></article>
-      <article><span class="num">02</span><h3>Fikr to'liq, til tabiiy</h3><p>Adabiy o'zbek tilida tarjima: ma'no yo'qolmaydi. Ovoz video bilan bir maromda, pastda subtitr: ovozsiz joyda ham tushunasiz.</p></article>
-      <article><span class="num">03</span><h3>Bilim doim siz bilan</h3><p>Video «Videolarim»da doimiy saqlanadi: saytda ham, Telegram botda ham qayta ko'rasiz va yuklab olasiz.</p></article>
-    </div>
-  </section>
+    <section id="errBox" class="card err hidden" role="alert" aria-live="assertive">
+      <p class="danger-kicker" id="errKicker"></p>
+      <h3 class="h3" id="errTitle"></h3>
+      <p class="sm muted" id="errText"></p>
+      <div class="actions" id="errActions"></div>
+    </section>
+  </div>
 
-  <section id="kimlar" class="wrap sec">
-    <h2 class="h2">Tilmochbek kim uchun</h2>
-    <ul class="plist">
-      <li><b>Talaba va o'rganuvchilar:</b> tengdoshlaringiz til o'rganguncha, siz dunyoning eng kuchli universitetlari darslarini o'zbekcha ko'rasiz.</li>
-      <li><b>Tadbirkorlar:</b> dunyo tadbirkorlari o'z jamoasiga o'rgatayotganini bugun kechqurun ko'rasiz, ertaga biznesingizda qo'llaysiz.</li>
-      <li><b>O'qituvchi va o'quv markazlar:</b> dunyodagi eng yaxshi darsni sinfingizga o'zbek tilida olib kirasiz. Tayyorlanishga soatlab vaqt ketmaydi.</li>
-      <li><b>Kanal egalari:</b> auditoriyangiz uchun har kuni sifatli o'zbekcha bilim, tarjimonga pul to'lamasdan.</li>
-      <li><b>Ota-onalar:</b> farzandingiz YouTube'da vaqt o'tkazsa, eng yaxshi ilm-fan videolarini o'z tilida ko'rsin.</li>
-    </ul>
-  </section>
-
-  <section id="videolarim" class="wrap sec hidden">
-    <h2 class="h2">Videolarim</h2>
-    <div id="history" class="list"></div>
-    <div id="recsBox" class="hidden">
-      <h2 class="h2" style="margin-top:34px">Tavsiyalar</h2>
-      <p class="sub">Telegram kanalimizda «O'zbekcha eshit» tugmasini bosgan videolaringiz. Doimiy saqlanadi.</p>
-      <div id="recs" class="list"></div>
-    </div>
-  </section>
-
-  <section id="tariflar" class="wrap sec">
-    <h2 class="h2">Tariflar</h2>
-    <p class="sub">Ehtiyojingizga qarab to'laysiz, ortiqcha emas. Karta orqali to'lov: chekni Telegram botga yuborasiz, admin tasdiqlaydi va tarif yoqiladi.</p>
-    <div id="plans" class="plans"></div>
-  </section>
-
-  <section id="hamkorlik" class="wrap sec partner">
-    <span class="eyebrow">Hamkorlik dasturi · tez orada</span>
-    <h2 class="h2">Bilim tarqating, daromad oling</h2>
-    <p class="sub">Tilmochbek xorijiy ta'limiy YouTube videolarini bir necha daqiqada o'zbek tiliga tarjima qilib, ovozlashtirib beradi. Hamkorlarimiz bu xizmatni o'z auditoriyasiga tavsiya qiladi va har bir to'lovdan ulush oladi.</p>
-
-    <div class="pgrid">
-      <div class="pcard"><b>15%</b><span>standart tariflarning har bir to'lovidan</span></div>
-      <div class="pcard"><b>10%</b><span>Premium tariflardan (tez kunda)</span></div>
-      <div class="pcard"><b>12 oy</b><span>mijoz qayta to'lasa, har safar ulush</span></div>
-      <div class="pcard"><b>+2 video</b><span>havolangiz orqali kelganlarga sovg'a</span></div>
-    </div>
-
-    <h3 class="h3">Kimlar uchun?</h3>
-    <ul class="plist">
-      <li><b>Telegram kanal va bloggerlar:</b> ta'lim, biznes, shaxsiy rivojlanish, IT.</li>
-      <li><b>O'quv markazlari va repetitorlar:</b> o'quvchilarga xorijiy darslarni o'zbekcha ko'rsatish uchun.</li>
-      <li><b>Kontent yaratuvchilar:</b> o'zlari ishlatadi va boshqalarga tavsiya qiladi.</li>
-    </ul>
-
-    <h3 class="h3">Qancha olasiz?</h3>
-    <div class="tscroll"><table class="ptable">
-      <thead><tr><th>Tarif</th><th>Narxi</th><th>Sizning ulushingiz</th></tr></thead>
-      <tbody>
-        <tr><td>Haftalik</td><td>19 900 so'm</td><td><b>2 985 so'm</b> (15%)</td></tr>
-        <tr><td>Oylik Standart</td><td>49 900 so'm</td><td><b>7 485 so'm</b> (15%)</td></tr>
-        <tr><td>Oylik VIP</td><td>99 900 so'm</td><td><b>14 985 so'm</b> (15%)</td></tr>
-        <tr class="soon"><td>Premium 1 video <i>tez kunda</i></td><td>119 000 so'm</td><td><b>11 900 so'm</b> (10%)</td></tr>
-        <tr class="soon"><td>Premium 60 daqiqa <i>tez kunda</i></td><td>399 000 so'm</td><td><b>39 900 so'm</b> (10%)</td></tr>
-        <tr class="soon"><td>Premium 150 daqiqa <i>tez kunda</i></td><td>899 000 so'm</td><td><b>89 900 so'm</b> (10%)</td></tr>
-      </tbody>
-    </table></div>
-    <p class="note"><b>Takrorlanadigan daromad:</b> havolangiz orqali kelgan mijoz har oy to'lashda davom etsa, siz 12 oy davomida har to'lovdan ulush olasiz. Bir marta tavsiya qilasiz, daromad esa oyma-oy keladi.</p>
-
-    <h3 class="h3">Real hisob-kitob</h3>
-    <div class="tscroll"><table class="ptable">
-      <thead><tr><th>Hamkor turi</th><th>Oyiga mijozlar</th><th>Oylik daromad</th><th>12 oyda*</th></tr></thead>
-      <tbody>
-        <tr><td>Kichik blogger (1–5 ming obunachi)</td><td>10 Oylik + 2 VIP</td><td><b>~105 000 so'm</b></td><td>~1,26 mln</td></tr>
-        <tr><td>O'rta kanal (10–30 ming)</td><td>40 Oylik + 10 VIP + 2 Premium</td><td><b>~529 000 so'm</b></td><td>~6,3 mln</td></tr>
-        <tr><td>Katta kanal yoki o'quv markaz</td><td>150 Oylik + 40 VIP + 10 Premium</td><td><b>~2 120 000 so'm</b></td><td>~25 mln</td></tr>
-      </tbody>
-    </table></div>
-    <p class="note">*Mijozlar har oy to'lashda davom etsa. Har oy yangi mijozlar qo'shilsa, daromad bundan ham ko'payadi.</p>
-
-    <h3 class="h3">Qo'shimcha imtiyozlar</h3>
-    <ul class="plist">
-      <li>🎁 <b>Auditoriyangizga sovg'a:</b> havolangiz orqali kelganlar birinchi xaridda +2 bonus video oladi. Tavsiyangiz shunchaki reklama emas, foydali taklif bo'ladi.</li>
-      <li>🏆 <b>50 ta to'lovchi mijoz</b> to'plaganingizda 100 000 so'm bonus.</li>
-      <li>📊 <b>Shaffof hisob:</b> botda har bir mijoz, to'lov va balansingizni ko'rasiz.</li>
-      <li>💳 <b>Tez to'lov:</b> balansingiz 50 000 so'mdan oshsa, har dushanba kartangizga o'tkazamiz.</li>
-      <li>🎬 <b>Tayyor kontent:</b> reels, post matnlari va namunaviy tarjima qilingan videolarni beramiz. Reklamani noldan tayyorlashingiz shart emas.</li>
-    </ul>
-
-    <div class="pcta">
-      <div>
-        <h3 class="h3">Dastur tez orada ochiladi</h3>
-        <p>Waitlistga qo'shiling: birinchi hamkorlar boshqalardan oldin ulanadi va eng yaxshi shartlarni oladi.</p>
-        <p class="wlcount" id="wlCount"></p>
+  <section id="qanday" class="sec" aria-labelledby="qTitle">
+    <div class="wrap">
+      <div class="sec-head"><h2 id="qTitle" class="h2">Uchta oddiy qadam</h2><p class="sm muted">Murakkab sozlamalarsiz, bir necha daqiqada tayyor.</p></div>
+      <div class="cols3">
+        <div><span class="kicker tnum">01</span><h3 class="h3">Havolani tashlang</h3><p class="sm muted">Istalgan YouTube dars, ma'ruza yoki podkast havolasini kiriting.</p></div>
+        <div><span class="kicker tnum">02</span><h3 class="h3">Ovozni tanlang</h3><p class="sm muted">Erkak yoki ayol ovozi. Sun'iy intellekt adabiy o'zbek tilida, vaqtga moslab tarjima qiladi.</p></div>
+        <div><span class="kicker tnum">03</span><h3 class="h3">Ko'ring va ulashing</h3><p class="sm muted">Saytda tomosha qiling, yuklab oling yoki havolasini do'stlarga yuboring. Video doimiy saqlanadi.</p></div>
       </div>
-      <a id="partnerBtn" class="btn btn-red" href="https://t.me/tilmoch_bek_bot?start=hamkor" target="_blank" rel="noopener">Waitlistga qo'shilish</a>
     </div>
   </section>
 
-  <section id="savol" class="wrap sec">
-    <h2 class="h2">Savollar</h2>
-    <div class="faq">
-      <details><summary>Tarjima sifati qanday?</summary><p>Tarjima adabiy o'zbek tilida, sheva va ruscha so'zlarsiz. Gaplar video vaqtiga moslab qisqartiriladi, lekin fikr to'liq qoladi. Ovoz bilan birga pastda o'zbekcha subtitr ham chiqadi.</p></details>
-      <details><summary>Qaysi videolarni tarjima qilish mumkin?</summary><p>Ochiq YouTube videolari. Tarif bo'yicha uzunlik chegarasi bor (30 dan 120 daqiqagacha).</p></details>
-      <details><summary>Tayyor video qancha vaqt saqlanadi?</summary><p>Doimiy. Tarjima qilgan videolaringiz saytdagi va Telegram botdagi «Videolarim» bo'limida saqlanib turadi, istalgan vaqtda qayta ko'rib, yuklab olasiz.</p></details>
-      <details><summary>Do'stni taklif qilsam nima olaman?</summary><p>Do'stingiz havolangiz orqali kirsa, ikkalangizga +1 video. U birinchi marta tarif sotib olsa, sizga 7 kun bepul (bepul foydalanuvchiga «Haftalik» yoqiladi, pullik tarifingizga +7 kun qo'shiladi). Havola botdagi /taklif buyrug'ida.</p></details>
-      <details><summary>Bonus videolar nima?</summary><p>Biz oldindan tayyorlab qo'ygan foydali videolar. Ularni tarif limitingizdan ayirilmasdan botdan olasiz.</p></details>
-      <details><summary>Telegramsiz kirsa bo'ladimi?</summary><p>Hozircha kirish faqat Telegram orqali: parol va ro'yxatdan o'tish shart emas.</p></details>
+  <section class="sec" aria-labelledby="wTitle">
+    <div class="wrap who">
+      <h2 id="wTitle" class="h3">Kimlar uchun foydali?</h2>
+      <div class="pills"><span class="pill">Talabalar</span><span class="pill">Dasturchilar</span><span class="pill">Tadbirkorlar</span><span class="pill">O'qituvchilar</span><span class="pill">Kontent yaratuvchilar</span><span class="pill">Ota-onalar</span></div>
+    </div>
+  </section>
+
+  <section id="videolarim" class="sec hidden" aria-labelledby="vTitle">
+    <div class="wrap">
+      <div class="sec-head"><div class="stack"><p class="kicker">Shaxsiy arxiv</p><h2 id="vTitle" class="h2">Videolarim</h2><p class="sm muted">Bot va saytda tarjima qilgan barcha videolaringiz doimiy saqlanadi.</p></div></div>
+      <div id="history" class="grid"></div>
+      <div id="histEmpty" class="empty hidden">
+        <h3 class="h3">Hali video yo'q, birinchisi bepul</h3>
+        <p class="sm muted">Istalgan YouTube dars yoki podkast havolasini tashlang: bir necha daqiqada o'zbekcha tayyor.</p>
+        <a class="btn btn-primary" href="#asosiy" data-focus-url>Birinchi videoni tarjima qilish</a>
+      </div>
+      <div id="recsBox" class="hidden" style="margin-top:48px">
+        <h3 class="h3">Tavsiyalar</h3>
+        <p class="sm muted" style="margin-top:4px">Kanaldan ochgan tayyor videolar shu yerda saqlanadi va limitdan ayirilmaydi.</p>
+        <div id="recs" class="rlist" style="margin-top:8px"></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="top10" class="sec hidden" aria-labelledby="tTitle">
+    <div class="wrap">
+      <div class="sec-head"><div class="stack"><p class="kicker">TOP-10 · Kutubxona</p><h2 id="tTitle" class="h2">Tayyor o'zbekcha darslar</h2><p class="sm muted">Eng ko'p ochilgan darslar. Ko'rish limitingizdan ayirilmaydi.</p></div>
+        <a class="btn" id="topBot" href="https://t.me/tilmoch_bek_bot?start=top10" target="_blank" rel="noopener">Botda TOP-10 ni ochish</a></div>
+      <div id="top" class="grid"></div>
+    </div>
+  </section>
+
+  <section id="tariflar" class="sec" aria-labelledby="pTitle2">
+    <div class="wrap">
+      <div class="sec-head"><div class="stack"><h2 id="pTitle2" class="h2">Tariflar</h2><p class="sm muted" id="plansNote">Bot va saytda bitta umumiy limit. To'lov Telegram bot orqali.</p></div></div>
+      <div id="plans" class="plans"></div>
+    </div>
+  </section>
+
+  <section id="hisobim" class="sec hidden" aria-labelledby="aTitle">
+    <div class="wrap">
+      <div class="sec-head"><div class="stack"><p class="kicker">Hisob</p><h2 id="aTitle" class="h2">Tarif holati va to'lovlar tarixi</h2></div></div>
+      <div class="two acc">
+        <div class="card">
+          <div class="plan-top"><h3 class="h3" id="accPlan"></h3><span class="ok xs" id="accState"></span></div>
+          <div class="kv" style="margin-top:16px">
+            <div><span>Tugash sanasi</span><b id="accExp">—</b></div>
+            <div><span>Ishlatilgan videolar</span><b id="accUsed">—</b></div>
+            <div><span>Qolgan videolar</span><b id="accLeft" style="color:var(--color-accent)">—</b></div>
+            <div><span>Eng uzun video</span><b id="accMax">—</b></div>
+          </div>
+        </div>
+        <div class="tbl-wrap"><table class="tbl"><caption>To'lovlar tarixi</caption>
+          <thead><tr><th scope="col">Sana</th><th scope="col">Tarif</th><th scope="col">Summa</th><th scope="col">Holat</th></tr></thead>
+          <tbody id="payRows"><tr><td colspan="4" class="faint">Hali to'lov yo'q</td></tr></tbody></table></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="taklif" class="sec hidden" aria-labelledby="rfTitle">
+    <div class="wrap two">
+      <div class="stack"><p class="kicker">Taklif dasturi</p><h2 id="rfTitle" class="h2">Do'stingizni taklif qiling</h2><p class="sm muted">Havolangiz orqali kelgan har bir do'st ikkalangizga foyda keltiradi. Cheklov yo'q.</p>
+        <div class="bonus"><div><span class="xs faint">Do'stingizga</span><b>+1 bepul video</b><span class="xs muted">Kirgan zahoti hisobiga qo'shiladi</span></div><div><span class="xs faint">Sizga</span><b>7 kun bepul</b><span class="xs muted">Do'stingiz birinchi tarifni olganda</span></div></div>
+      </div>
+      <div class="card card-soft">
+        <label class="xs muted" for="refLink">Shaxsiy taklif havolangiz</label>
+        <div class="ref-box"><input id="refLink" readonly><button id="refCopy" class="btn btn-primary" type="button">Nusxalash</button></div>
+        <p class="xs faint" style="margin-top:10px">Havolani Telegram, Instagram yoki guruhlarga yuboring.</p>
+      </div>
+    </div>
+  </section>
+
+  <section id="hamkorlik" class="sec" aria-labelledby="hTitle">
+    <div class="wrap">
+      <div class="sec-head"><div class="stack"><p class="kicker">Hamkorlik dasturi · tez orada</p><h2 id="hTitle" class="h2">Bilim tarqating, har bir to'lovdan 15% oling</h2><p class="sm muted">O'quv markazlar, kanal egalari va bloggerlar uchun. Auditoriyangiz tavsiyangiz bilan tarif olsa, siz 12 oy davomida har to'lovdan ulush olasiz.</p></div>
+        <a id="partnerBtn" class="btn btn-dark" href="https://t.me/tilmoch_bek_bot?start=hamkor" target="_blank" rel="noopener">Waitlistga qo'shilish</a></div>
+      <div class="stats">
+        <div class="stat"><small>Hamkor ulushi</small><b>15%</b></div>
+        <div class="stat"><small>Waitlistda</small><b id="wlCount">—</b></div>
+        <div class="stat"><small>Minimal yechish</small><b>50 000 so'm</b></div>
+        <div class="stat"><small>To'lov davri</small><b>Har dushanba</b></div>
+      </div>
+      <div class="two" style="gap:20px">
+        <div class="tbl-wrap"><table class="tbl"><caption>Har bir to'lovdan ulush</caption>
+          <thead><tr><th scope="col">Tarif</th><th scope="col">Narxi</th><th scope="col">15% ulush</th></tr></thead>
+          <tbody><tr><td>Haftalik</td><td>19 900 so'm</td><td class="pos">2 985 so'm</td></tr><tr><td>Oylik</td><td>49 900 so'm</td><td class="pos">7 485 so'm</td></tr><tr><td>VIP</td><td>99 900 so'm</td><td class="pos">14 985 so'm</td></tr></tbody></table></div>
+        <div class="tbl-wrap"><table class="tbl"><caption>Oylik daromad namunasi</caption>
+          <thead><tr><th scope="col">Hamkor</th><th scope="col">Mijozlar</th><th scope="col">Oyiga</th></tr></thead>
+          <tbody><tr><td>Kichik blogger</td><td>10 Oylik + 2 VIP</td><td class="pos">~105 000 so'm</td></tr><tr><td>O'rta kanal</td><td>40 Oylik + 10 VIP</td><td class="pos">~449 000 so'm</td></tr><tr><td>O'quv markaz</td><td>150 Oylik + 40 VIP</td><td class="pos">~1 722 000 so'm</td></tr></tbody></table></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="savollar" class="sec" aria-labelledby="fTitle">
+    <div class="wrap two">
+      <h2 id="fTitle" class="h2">Qisqa savollar</h2>
+      <div class="faq">
+        <details><summary>Oynani yopsam video tayyor bo'ladimi?</summary><p>Ha. Jarayon serverda davom etadi, tayyor video saytdagi va botdagi «Videolarim»da turadi.</p></details>
+        <details><summary>Avval tarjima qilingan video limitdan ayiriladimi?</summary><p>Yo'q. Shu video shu ovozda avval tayyorlangan bo'lsa, darrov beriladi va limitingizdan ayirilmaydi.</p></details>
+        <details><summary>Tarjima sifati qanday?</summary><p>Adabiy o'zbek tilida, sheva va ruscha so'zlarsiz. Gaplar video vaqtiga moslab qisqartiriladi, fikr to'liq qoladi. Ovoz bilan birga subtitr ham chiqadi.</p></details>
+        <details><summary>Video qancha vaqt saqlanadi?</summary><p>Doimiy. Istalgan vaqtda qayta ko'rib, yuklab olasiz.</p></details>
+        <details><summary>Kirish xavfsizmi?</summary><p>Ha. Parol kiritilmaydi: Telegram botda «Tasdiqlayman» tugmasini bosish kifoya.</p></details>
+        <details><summary>Qaysi videolarni tarjima qilsa bo'ladi?</summary><p>Ochiq YouTube videolari. Uzunlik tarifga bog'liq: 30 dan 120 daqiqagacha.</p></details>
+      </div>
+    </div>
+  </section>
+
+  <section class="wrap" style="padding-block:24px 64px" aria-labelledby="cTitle">
+    <div class="cta">
+      <div><h2 id="cTitle" class="h3" style="font-size:1.5rem">Birinchi darsingiz bizdan</h2><p>Hoziroq YouTube havolasini sinab ko'ring.</p></div>
+      <a class="btn btn-primary" href="#asosiy" data-focus-url>Bepul sinab ko'rish</a>
     </div>
   </section>
 </main>
 
 <footer class="foot">
-  <div class="ornament ornament-foot" aria-hidden="true"></div>
   <div class="wrap foot-in">
-    <div><strong>tilmochbek</strong><p>Dunyo bilimi, o'zbek tilida.</p></div>
-    <a id="botLink" class="btn btn-red" href="https://t.me/tilmoch_bek_bot" target="_blank" rel="noopener">Telegram botni ochish</a>
+    <span class="brand"><b>Tilmoch<span>bek</span></b></span>
+    <nav aria-label="Pastki havolalar"><a id="botLink" href="https://t.me/tilmoch_bek_bot" target="_blank" rel="noopener">@tilmoch_bek_bot</a><a href="/shartlar">Foydalanish shartlari</a><a href="/maxfiylik">Maxfiylik siyosati</a></nav>
+    <span>© 2026 Tilmochbek</span>
   </div>
 </footer>
 
 <div id="loginModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="lmTitle">
-  <div class="modal-box">
-    <button class="x" id="lmClose" type="button" aria-label="Yopish">×</button>
+  <div class="modal-box" tabindex="-1">
+    <button class="x" id="lmClose" type="button" aria-label="Oynani yopish">×</button>
+    <p class="kicker" id="lmStep">Kirish</p>
     <h2 id="lmTitle">Telegram orqali kirish</h2>
-    <p id="lmText">Parol shart emas. Telegram ochiladi, «Start», keyin «Tasdiqlayman» tugmalarini bosasiz.</p>
-    <a id="lmGo" class="btn btn-red wide" href="#" target="_blank" rel="noopener">Telegramni ochish</a>
-    <p id="lmWait" class="note hidden">Tasdiqlashni kutyapman...</p>
-    <p class="note">Telegram ochilmasa, havolani qo'lda oching: <a id="lmLink" href="#" target="_blank" rel="noopener"></a></p>
+    <p class="sm" id="lmText">Parol va ro'yxatdan o'tish shart emas. Botni oching va «Tasdiqlayman» tugmasini bosing.</p>
+    <a id="lmGo" class="btn btn-primary btn-block" href="#" target="_blank" rel="noopener">Telegramni ochish</a>
+    <p id="lmWait" class="xs faint hidden" role="status" style="margin-top:12px">Tasdiqlashni kutyapman… Sahifa o'zi yangilanadi.</p>
+    <p class="xs faint" style="margin-top:12px">Telegram ochilmasa, havolani qo'lda oching: <a id="lmLink" href="#" target="_blank" rel="noopener"></a></p>
   </div>
 </div>
 
 <div id="toast" class="toast hidden" role="status"></div>
-<script src="/static/app.js?v=8.1"></script>
+<script src="/static/app.js?v=10"></script>
 </body>
 </html>

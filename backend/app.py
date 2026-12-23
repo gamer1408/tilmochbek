@@ -191,7 +191,8 @@ async def robots():
 @app.get("/sitemap.xml")
 async def sitemap():
     xml = (f'<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
-           f"<url><loc>{PUBLIC_BASE_URL}/</loc><changefreq>weekly</changefreq><priority>1.0</priority></url></urlset>")
+           f"<url><loc>{PUBLIC_BASE_URL}/</loc><changefreq>weekly</changefreq><priority>1.0</priority></url>"
+           f"<url><loc>{PUBLIC_BASE_URL}/shartlar</loc></url><url><loc>{PUBLIC_BASE_URL}/maxfiylik</loc></url></urlset>")
     return PlainTextResponse(xml, media_type="application/xml")
 
 
@@ -247,8 +248,10 @@ async def get_my_profile(user: Optional[User] = Depends(get_current_user_optiona
     if not user:
         return {"authenticated": False, "guest": True, "user": None, "usage": None}
     usage = await get_usage(db, user, active_jobs_for(user.id))
+    from backend.pipeline.quota import PLANS, price_for, discount_active
     return {
         "authenticated": True, "guest": False, "user": user.to_dict(), "usage": usage,
+        "prices": {k: price_for(user, k) for k in PLANS}, "discount_pct": discount_active(user),
         "telegram_bot": TELEGRAM_BOT_USERNAME,
         "referral_url": f"https://t.me/{TELEGRAM_BOT_USERNAME}?start=ref_{user.id}",
     }
@@ -279,6 +282,40 @@ async def get_user_history(user: Optional[User] = Depends(get_current_user_optio
              "url": f"/v/{r.id}", "download": f"/v/{r.id}/file"}
             for r, at in (await db.execute(rec_stmt)).all()]
     return {"history": [j.to_dict() for j in rows], "recommendations": recs}
+
+
+@app.get("/api/top10")
+async def top10_public():
+    """Saytdagi TOP-10: eng ko'p ochilgan tayyor o'zbekcha darslar (hamma uchun ochiq)."""
+    from backend.funnel import top10_rows
+    rows = await top10_rows(10)
+    return {"items": [{"id": r.id, "title": r.title, "duration": round(r.duration or 0.0, 1), "video_key": r.video_key}
+                      for r in rows]}
+
+
+@app.get("/api/user/payments")
+async def my_payments(user: User = Depends(get_current_user_required), db: AsyncSession = Depends(get_db)):
+    from backend.models import Payment
+    from backend.pipeline.quota import PLANS
+    rows = (await db.execute(select(Payment).where(Payment.user_id == user.id, Payment.status.in_(
+        ("paid", "review", "rejected", "cancelled"))).order_by(desc(func.coalesce(Payment.paid_at, Payment.created_at))).limit(30))).scalars().all()
+    return {"payments": [{"id": p.id, "plan": p.plan, "plan_name": PLANS.get(p.plan, {}).get("name", p.plan), "amount": p.amount,
+                          "status": p.status, "provider": p.provider,
+                          "created_at": (p.paid_at or p.created_at).isoformat() if (p.paid_at or p.created_at) else None}
+                         for p in rows]}
+
+
+@app.get("/api/payments/{payment_id}/status")
+async def payment_status(payment_id: str, db: AsyncSession = Depends(get_db)):
+    """Click'dan qaytgan sahifa uchun: to'lov holati (ID tasodifiy, faqat holat va tarif nomi qaytadi)."""
+    from backend.models import Payment
+    from backend.pipeline.quota import PLANS
+    if not re.fullmatch(r"[\w\-]{8,40}", payment_id):
+        raise HTTPException(status_code=404, detail="Topilmadi")
+    p = (await db.execute(select(Payment).where(Payment.id == payment_id))).scalar_one_or_none()
+    if not p:
+        raise HTTPException(status_code=404, detail="Topilmadi")
+    return {"status": p.status, "plan_name": PLANS.get(p.plan, {}).get("name", p.plan)}
 
 
 # --- DUBBING ---
@@ -450,72 +487,41 @@ async def _live_job(job_id: str, db: AsyncSession):
     return (job, path, None) if path.exists() else (None, None, None)
 
 
-_PAGE_CSS = (
-    "*{box-sizing:border-box}body{margin:0;background:#EEEAE0;color:#121212;font:16px/1.5 Inter,system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;"
-    "-webkit-font-smoothing:antialiased}.w{max-width:760px;margin:0 auto;padding:18px 16px 40px}"
-    ".b{display:flex;align-items:center;gap:8px;font-weight:800;font-size:19px;letter-spacing:-.03em;text-decoration:none;color:inherit;margin-bottom:16px}"
-    ".b i{display:inline-block;width:26px;height:26px;background:#121212;border-radius:6px;position:relative}"
-    ".b i:after{content:'';position:absolute;left:11px;top:11px;width:5px;height:9px;background:#EF4B38}"
-    "h1{font-size:clamp(22px,5vw,32px);line-height:1.15;letter-spacing:-.02em;margin:0 0 14px;font-weight:800}"
-    "video{width:100%;border-radius:14px;background:#000;max-height:72vh;display:block}"
-    ".r{display:flex;gap:10px;flex-wrap:wrap;margin-top:14px}"
-    ".t{appearance:none;border:2px solid #121212;background:transparent;color:#121212;font:600 15px/1 Inter,system-ui,sans-serif;padding:14px 20px;border-radius:999px;"
-    "text-decoration:none;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;flex:1 1 150px}"
-    ".k{background:#121212;color:#EEEAE0}.e{background:#EF4B38;border-color:#EF4B38;color:#fff}"
-    ".n{color:rgba(18,18,18,.62);font-size:13px;margin:14px 2px 0}"
-)
-
-
-def _page(title: str, body: str, status: int = 200) -> HTMLResponse:
-    html_doc = (
-        "<!doctype html><html lang=uz><head><meta charset=utf-8>"
-        "<meta name=viewport content='width=device-width,initial-scale=1'><meta name=robots content='noindex,nofollow'>"
-        "<meta name=theme-color content='#EEEAE0'>"
-        f"<title>{html.escape(title)}</title><style>{_PAGE_CSS}</style></head><body><div class=w>"
-        f"<a class=b href='https://t.me/{TELEGRAM_BOT_USERNAME}'><i></i>tilmochbek</a>{body}</div></body></html>")
-    return HTMLResponse(html_doc, status_code=status, headers={"Cache-Control": "no-store"})
-
-
-def _watch_page(title: str, src: str, dl: str, note: str) -> HTMLResponse:
-    body = (
-        f"<h1>{html.escape(title)}</h1>"
-        f"<video controls playsinline preload=metadata src='{html.escape(src, quote=True)}'></video>"
-        "<div class=r>"
-        f"<a class='t k' href='{html.escape(dl, quote=True)}' download>Yuklab olish</a>"
-        "<button class='t' id=sh type=button style='display:none'>Ulashish</button>"
-        f"<a class='t e' href='https://t.me/{TELEGRAM_BOT_USERNAME}' target=_blank rel=noopener>Botga qaytish</a></div>"
-        f"<p class=n>{note}</p>"
-        "<script>var b=document.getElementById('sh');if(navigator.share){b.style.display='';"
-        "b.onclick=function(){navigator.share({title:document.title,url:location.href}).catch(function(){})}}</script>")
-    return _page(f"{title} | Tilmochbek", body)
-
-
-def _gone_page() -> HTMLResponse:
-    return _page("Video topilmadi",
-                 "<h1>Video topilmadi</h1><p>Havola eskirgan yoki video o'chirilgan. YouTube havolasini "
-                 f"<a href='https://t.me/{TELEGRAM_BOT_USERNAME}' style='color:#EF4B38'>@{TELEGRAM_BOT_USERNAME}</a> "
-                 "botiga yuborsangiz, o'zbekcha dublyaj qilib beradi.</p>", 410)
-
-
 def _safe_filename(title: str) -> str:
     safe = re.sub(r"[^\w .,'()\-]", "", title or "video", flags=re.UNICODE).strip()[:80] or "video"
     return f"{safe} (Tilmochbek).mp4"
 
 
+def _gone_page() -> HTMLResponse:
+    from backend import pages
+    return pages.gone()
+
+
+def _job_segments(job) -> list:
+    try:
+        return json.loads(job.segments_json or "[]") or []
+    except Exception:
+        return []
+
+
 @app.get("/d/{job_id}")
 async def watch_dub(job_id: str, db: AsyncSession = Depends(get_db)):
-    """Tayyor videoni brauzerda darrov ko'rish sahifasi (telefon ham): player + yuklab olish."""
+    """Tayyor videoni brauzerda darrov ko'rish sahifasi (telefon ham): player, tarjima matni, yuklab olish."""
+    from backend import pages
     job, path, key = await _live_job(job_id, db)
     if not job:
         return _gone_page()
     title = job.video_title or "Video"
+    src_url = job.youtube_url if (job.youtube_url or "").startswith("http") else ""
     if key:
-        return _watch_page(title, await asyncio.to_thread(storage.presign_get, key), f"/d/{job_id}/file",
-                           "Bu video hisobingizda doimiy saqlanadi: istalgan vaqt shu havola yoki bot orqali qayta ochasiz.")
+        return pages.watch(title, await asyncio.to_thread(storage.presign_get, key), f"/d/{job_id}/file",
+                           "Bu video doimiy saqlanadi: istalgan vaqt shu havola yoki bot orqali qayta ochasiz.",
+                           _job_segments(job), "Doimiy saqlanadi", src_url, (job.video_duration or 0) / 60)
     left = max(0.0, FILE_TTL_HOURS * 3600 - (time.time() - path.stat().st_mtime))
     h, m = int(left // 3600), int(left % 3600 // 60)
-    return _watch_page(title, f"/d/{job_id}/video#t=0.001", f"/d/{job_id}/file",
-                       f"Bu havola yana {h} soat {m} daqiqa ishlaydi, keyin video o'chiriladi.")
+    return pages.watch(title, f"/d/{job_id}/video#t=0.001", f"/d/{job_id}/file",
+                       f"Bu havola yana {h} soat {m} daqiqa ishlaydi, keyin video o'chiriladi.",
+                       _job_segments(job), "Ulashilgan video", src_url, (job.video_duration or 0) / 60)
 
 
 @app.get("/d/{job_id}/video")
@@ -558,8 +564,11 @@ async def watch_rec(rid: str, db: AsyncSession = Depends(get_db)):
     rec = await _live_rec(rid, db)
     if not rec:
         return _gone_page()
-    return _watch_page(rec.title or "Video", await asyncio.to_thread(storage.presign_get, rec.storage_key), f"/v/{rid}/file",
-                       "Tilmochbek tavsiyasi: o'zbekcha dublyaj. Video doimiy saqlanadi, istalgan vaqt qayta ochishingiz mumkin.")
+    from backend import pages
+    return pages.watch(rec.title or "Video", await asyncio.to_thread(storage.presign_get, rec.storage_key), f"/v/{rid}/file",
+                       "Tilmochbek tavsiyasi: o'zbekcha ovoz va subtitr. Video doimiy saqlanadi, ko'rish limitingizdan ayirilmaydi.",
+                       [], "Limitdan ayirilmaydi", rec.source_url or (f"https://youtu.be/{rec.video_key}" if rec.video_key else ""),
+                       (rec.duration or 0) / 60)
 
 
 @app.get("/v/{rid}/video")
@@ -694,6 +703,38 @@ async def security_and_cache_headers(request: Request, call_next):
     elif path.startswith("/outputs"):
         response.headers["Cache-Control"] = "private, max-age=3600"
     return response
+
+
+@app.get("/shartlar")
+async def terms_page():
+    from backend import pages
+    return pages.terms()
+
+
+@app.get("/maxfiylik")
+async def privacy_page():
+    from backend import pages
+    return pages.privacy()
+
+
+@app.get("/tolov")
+async def payment_return(id: str = ""):
+    from backend import pages
+    return pages.payment_page(id[:40])
+
+
+from starlette.exceptions import HTTPException as StarletteHTTPException  # noqa: E402
+
+
+@app.exception_handler(StarletteHTTPException)
+async def html_404(request: Request, exc: StarletteHTTPException):
+    """Brauzerdagi noto'g'ri manzil uchun chiroyli 404 sahifa; API va fayllar uchun oddiy JSON."""
+    path = request.url.path
+    if (exc.status_code == 404 and request.method == "GET" and not path.startswith(("/api/", "/static/", "/outputs/"))
+            and not path.endswith(("/video", "/file")) and "text/html" in request.headers.get("accept", "")):
+        from backend import pages
+        return pages.not_found()
+    return JSONResponse({"detail": exc.detail}, status_code=exc.status_code, headers=getattr(exc, "headers", None))
 
 
 @app.get("/")

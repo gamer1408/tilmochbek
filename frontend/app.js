@@ -1,106 +1,192 @@
-/* Tilmochbek — sayt (Telegram orqali kirish) */
+/* Tilmochbek — sayt (Telegram orqali kirish, dublyaj, Videolarim, TOP-10, tariflar, hisob, taklif) */
 (function () {
   "use strict";
   const $ = (id) => document.getElementById(id);
   const JWT = "tilmochbek_jwt";
-  let cfg = {}, me = null, jobId = null, es = null, pollTimer = null, loginTimer = null;
+  const RM = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
+  let cfg = {}, me = null, meData = null, jobId = null, es = null, pollTimer = null, loginTimer = null, lastFocus = null;
 
   const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-  const money = (n) => Number(n).toLocaleString("ru-RU").replace(/ /g, " ");
+  const money = (n) => Number(n || 0).toLocaleString("ru-RU").replace(/\s/g, " ");
+  const bot = () => cfg.telegram_bot || "tilmoch_bek_bot";
+  const ytId = (u) => { const m = String(u || "").match(/(?:v=|youtu\.be\/|shorts\/|live\/|embed\/)([\w-]{6,20})/); return m ? m[1] : ""; };
+  const thumbOf = (url, given) => given || (ytId(url) ? `https://i.ytimg.com/vi/${ytId(url)}/hqdefault.jpg` : "");
+  const OY = ["yanvar", "fevral", "mart", "aprel", "may", "iyun", "iyul", "avgust", "sentabr", "oktabr", "noyabr", "dekabr"];
+  const fmtDate = (iso) => { if (!iso) return ""; const d = new Date(iso); return isNaN(d) ? "" : `${d.getDate()}-${OY[d.getMonth()]}, ${d.getFullYear()}`; };
+  const mins = (sec) => Math.max(1, Math.round((sec || 0) / 60));
+  const clock = (sec) => { sec = Math.max(0, Math.floor(sec || 0)); const m = Math.floor(sec / 60), s = sec % 60; return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`; };
   const auth = () => { try { const t = localStorage.getItem(JWT); return t ? { Authorization: "Bearer " + t } : {}; } catch (e) { return {}; } };
+
   function toast(msg, ms) {
     const t = $("toast"); t.textContent = msg; t.classList.remove("hidden");
     clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.add("hidden"), ms || 3500);
   }
   async function api(url, opt) {
     const o = Object.assign({}, opt); o.headers = Object.assign({ "Content-Type": "application/json" }, auth(), o.headers || {});
-    const r = await fetch(url, o); let d = {}; try { d = await r.json(); } catch (e) {}
-    return { ok: r.ok, status: r.status, data: d };
+    try {
+      const r = await fetch(url, o); let d = {}; try { d = await r.json(); } catch (e) {}
+      return { ok: r.ok, status: r.status, data: d };
+    } catch (e) { return { ok: false, status: 0, data: {} }; }
+  }
+  function copy(text, okMsg) {
+    (navigator.clipboard ? navigator.clipboard.writeText(text) : Promise.reject()).then(() => toast(okMsg), () => toast(text, 9000));
+  }
+  function focusUrl() {
+    window.scrollTo({ top: 0, behavior: RM() ? "auto" : "smooth" });
+    setTimeout(() => $("youtubeUrl").focus({ preventScroll: true }), RM() ? 0 : 350);
   }
 
   /* ---------- sessiya ---------- */
   async function loadMe() {
-    try {
-      const { data } = await api("/api/user/me");
-      if (data.authenticated && data.user) { me = data.user; showUser(data); loadHistory(); }
-      else { me = null; showGuest(); }
-    } catch (e) { showGuest(); }
+    const { data } = await api("/api/user/me");
+    if (data.authenticated && data.user) { me = data.user; meData = data; showUser(data); loadHistory(); loadPayments(); }
+    else { me = null; meData = null; showGuest(); }
+    renderPlans();
+  }
+  function toggleUserUI(on) {
+    $("loginBtn").classList.toggle("hidden", on); $("userBox").classList.toggle("hidden", !on);
+    $("navGuest").classList.toggle("hidden", on); $("navUser").classList.toggle("hidden", !on);
+    ["videolarim", "hisobim", "taklif"].forEach((id) => $(id).classList.toggle("hidden", !on));
   }
   function showGuest() {
-    $("loginBtn").classList.remove("hidden"); $("userBox").classList.add("hidden");
-    $("videolarim").classList.add("hidden");
+    toggleUserUI(false);
     $("quotaNote").textContent = "Birinchi video bepul: natijani ko'ring, keyin qaror qiling.";
   }
   function showUser(d) {
     const u = d.user, q = d.usage || {};
-    $("loginBtn").classList.add("hidden"); $("userBox").classList.remove("hidden");
-    $("userName").textContent = (u.full_name || "Men").split(" ")[0];
-    $("userLeft").textContent = q.videos_remaining != null ? q.videos_remaining : "";
+    toggleUserUI(true);
+    const first = (u.full_name || "Men").trim().split(/\s+/)[0];
+    $("userName").textContent = first; $("userInitial").textContent = first.charAt(0).toUpperCase();
+    $("userLeft").textContent = q.videos_remaining != null ? `${q.videos_remaining} ta video qoldi` : "";
+    $("menuHead").textContent = (u.telegram_username ? "@" + u.telegram_username + " · " : "") + (q.plan_name || "");
     if (q.plan_name) {
-      const when = q.expires_at ? ` · ${q.expires_at.slice(0, 10)} gacha` : (q.resets_at ? ` · yangilanishi ${q.resets_at.slice(0, 10)}` : "");
+      const when = q.expires_at ? ` · ${q.expires_at.slice(0, 10)} gacha` : "";
       $("quotaNote").textContent = `Tarif: ${q.plan_name}${when}. Qolgan videolar: ${q.videos_remaining}.`;
     }
-    window._ref = d.referral_url || "";
+    $("accPlan").textContent = q.plan_name || "Bepul";
+    $("accState").textContent = q.plan && q.plan !== "free" ? "Faol" : "";
+    $("accExp").textContent = q.expires_at ? q.expires_at.slice(0, 10) : "—";
+    $("accUsed").textContent = q.videos_total != null ? `${q.videos_used} / ${q.videos_total}` : "—";
+    $("accLeft").textContent = q.videos_remaining != null ? `${q.videos_remaining} ta${q.bonus_videos ? ` (bonus: ${q.bonus_videos})` : ""}` : "—";
+    $("accMax").textContent = q.max_minutes ? `${q.max_minutes} daqiqa` : "—";
+    $("refLink").value = d.referral_url || "";
   }
-  function logout() { try { localStorage.removeItem(JWT); } catch (e) {} me = null; showGuest(); closeMenu(); toast("Chiqdingiz"); }
+  function logout() { try { localStorage.removeItem(JWT); } catch (e) {} closeMenu(); toast("Chiqdingiz"); loadMe(); }
 
   /* ---------- Telegram orqali kirish ---------- */
+  function lmState(step, title, text, btnText) {
+    $("lmStep").textContent = step; $("lmTitle").textContent = title; $("lmText").textContent = text;
+    if (btnText) $("lmGo").textContent = btnText;
+  }
   async function startLogin() {
+    lastFocus = document.activeElement;
     $("loginModal").classList.remove("hidden");
+    setTimeout(() => $("loginModal").querySelector(".modal-box").focus(), 0);
     $("lmWait").classList.add("hidden");
-    const go = $("lmGo"); go.textContent = "Tayyorlanmoqda..."; go.removeAttribute("href");
+    lmState("01 · Boshlang'ich", "Telegram orqali kirish", "Parol va ro'yxatdan o'tish shart emas. Botni oching va «Tasdiqlayman» tugmasini bosing.", "Tayyorlanmoqda…");
+    const go = $("lmGo"); go.removeAttribute("href"); go.onclick = null;
     const { ok, data } = await api("/api/auth/tg/start", { method: "POST", body: "{}" });
-    if (!ok || !data.token) { go.textContent = "Qayta urinib ko'ring"; toast("Hozir ulanib bo'lmadi"); return; }
-    go.href = data.url; go.textContent = "Telegramni ochish";
+    if (!ok || !data.token) {
+      lmState("Xatolik", "Hozir ulanib bo'lmadi", "Internet aloqasini tekshirib, qayta urinib ko'ring.", "Qayta urinish");
+      go.href = "#"; go.onclick = (e) => { e.preventDefault(); startLogin(); }; return;
+    }
+    lmState("01 · Boshlang'ich", "Telegram orqali kirish", "Parol va ro'yxatdan o'tish shart emas. Botni oching va «Tasdiqlayman» tugmasini bosing.", "Telegramni ochish");
+    go.href = data.url;
     $("lmLink").href = data.url; $("lmLink").textContent = data.url.replace("https://", "");
+    go.onclick = () => {
+      $("lmWait").classList.remove("hidden");
+      lmState("02 · Kutilmoqda", "Tasdiqlashni kutyapman…", `@${bot()} da «Tasdiqlayman» tugmasini bosing. Sahifa o'zi yangilanadi.`, "Telegramni qayta ochish");
+    };
     let tries = 0; clearInterval(loginTimer);
-    const begin = () => { $("lmWait").classList.remove("hidden"); };
-    go.onclick = begin;
     loginTimer = setInterval(async () => {
-      tries++; if (tries > 110) { stopLogin(); toast("Vaqt tugadi. Qayta urinib ko'ring."); return; }
+      tries++;
       const r = await api("/api/auth/tg/poll?token=" + encodeURIComponent(data.token));
       if (r.data.status === "ok") {
         try { localStorage.setItem(JWT, r.data.access_token); } catch (e) {}
-        stopLogin(); toast("Xush kelibsiz, " + (r.data.user.full_name || "")); loadMe();
-      } else if (r.data.status === "expired") { stopLogin(); toast("Havola eskirdi. Qayta urinib ko'ring."); }
+        stopLogin(); toast("Xush kelibsiz, " + ((r.data.user || {}).full_name || "")); loadMe();
+      } else if (r.data.status === "expired" || tries > 110) {
+        clearInterval(loginTimer); $("lmWait").classList.add("hidden");
+        lmState("03 · Muddati tugadi", "Havola eskirdi, qayta urining", "Xavfsizlik uchun kirish havolasi bir necha daqiqadan keyin yaroqsiz bo'ladi.", "Qayta urinish");
+        go.href = "#"; go.onclick = (e) => { e.preventDefault(); startLogin(); };
+      }
     }, 2500);
   }
-  function stopLogin() { clearInterval(loginTimer); $("loginModal").classList.add("hidden"); }
+  function stopLogin() {
+    clearInterval(loginTimer);
+    const was = !$("loginModal").classList.contains("hidden");
+    $("loginModal").classList.add("hidden");
+    if (was && lastFocus && lastFocus.focus) lastFocus.focus();
+  }
 
   /* ---------- menyu ---------- */
-  function closeMenu() { $("userMenu").classList.add("hidden"); }
+  function closeMenu() { $("userMenu").classList.add("hidden"); $("userBtn").setAttribute("aria-expanded", "false"); }
 
   /* ---------- tariflar ---------- */
   const PITCH = {
     free: "Birinchi darsingiz bizdan: natijani ko'ring, keyin qaror qiling.",
-    weekly: "Bir hafta, 10 ta dars. Bitta tushlik narxiga yangi soha bilan tanishing.",
-    monthly: "Har kuni bitta yangi bilim: bir oyda 35 ta dunyo darajasidagi dars.",
-    vip: "Kuniga 2 ta dars, 2 soatlik ma'ruzalar ham: kanal, o'quvchilar va jiddiy o'rganish uchun.",
+    weekly: "Bitta tushlik narxiga bir hafta davomida 10 ta dars.",
+    monthly: "Har kuni bitta yangi bilim: bir oyda 35 ta dars.",
+    vip: "Kuniga 2 ta dars, 2 soatlik ma'ruzalar ham.",
   };
+  const SHORT = { free: "Bepul", weekly: "Haftalik", monthly: "Oylik", vip: "VIP" };
   function renderPlans() {
     const g = $("plans"); if (!cfg.plans) return;
-    g.innerHTML = cfg.plans.map((p) => `
-      <div class="plan ${p.key === "monthly" ? "hot" : ""}">
-        ${p.key === "monthly" ? '<span class="tag">OMMABOP</span>' : ""}
-        <h3>${esc(p.name)}</h3>
-        <div class="old">${p.old_price ? money(p.old_price) + " so'm" : ""}</div>
-        <div class="price">${p.price ? money(p.price) : "Bepul"} <small>${p.price ? "so'm" : ""}</small></div>
-        ${PITCH[p.key] ? `<p class="pitch">${PITCH[p.key]}</p>` : ""}
-        <ul><li>${p.videos} ta video / ${p.days} kun</li><li>Har biri ${p.max_minutes} daqiqagacha</li><li>Erkak va ayol ovozi</li><li>Sayt va Telegram bot</li></ul>
-        ${p.price ? `<button class="btn btn-line" data-plan="${esc(p.key)}" type="button">Sotib olish</button>` : `<span class="note">Kirgan zahoti yoqiladi</span>`}
-      </div>`).join("");
+    const prices = (meData && meData.prices) || {}, disc = (meData && meData.discount_pct) || 0;
+    $("plansNote").textContent = "Bot va saytda bitta umumiy limit. " + (cfg.click_enabled ? "Click orqali to'lasangiz, tarif darhol yoqiladi." : "To'lov Telegram bot orqali: tarif chek tasdiqlangach yoqiladi.");
+    g.innerHTML = cfg.plans.map((p) => {
+      const hot = p.key === "monthly", price = prices[p.key] != null ? prices[p.key] : p.price;
+      const old = price !== p.price ? p.price : p.old_price;
+      return `<div class="plan ${hot ? "hot" : ""}"><div>
+        <div class="plan-top"><h3 class="h3">${esc(SHORT[p.key] || p.name)}</h3>${hot ? '<span class="chip-accent">Ommabop</span>' : ""}</div>
+        <div class="old tnum">${old ? money(old) + " so'm" : ""}${price !== p.price && disc ? `<span class="disc">−${disc}%</span>` : ""}</div>
+        <div class="price">${money(price)} so'm</div>
+        <p class="meta">${p.videos} ta video · har biri ${p.max_minutes} daqiqagacha</p>
+        <p class="pitch">${esc(PITCH[p.key] || "")}</p></div>
+        ${p.price ? `<button class="btn ${hot ? "btn-primary" : ""} btn-block" data-plan="${esc(p.key)}" type="button">Sotib olish</button>`
+                  : `<a class="btn btn-block" href="#asosiy" data-focus-url>Boshlash</a>`}
+      </div>`;
+    }).join("");
   }
   async function buy(key) {
     if (!me) { startLogin(); return; }
     if (cfg.click_enabled) {
       const r = await api("/api/payments/click", { method: "POST", body: JSON.stringify({ plan: key }) });
       if (r.ok && r.data.url) { location.href = r.data.url; return; }
-      toast(r.data.detail || "To'lovni boshlab bo'lmadi"); return;
+      toast(r.data.detail || "To'lovni boshlab bo'lmadi");
+      return;
     }
-    // qo'lda to'lov: bot ichida tarifni tanlab, chekni yuboradi
-    const bot = cfg.telegram_bot || "tilmoch_bek_bot";
     toast("To'lov Telegram botda: tarifni tanlang va chekni yuboring.", 5000);
-    window.open("https://t.me/" + bot + "?start=buy_" + key, "_blank", "noopener");
+    window.open(`https://t.me/${bot()}?start=buy_${key}`, "_blank", "noopener");
+  }
+
+  /* ---------- xatolar ---------- */
+  function showError(kind, text) {
+    const box = $("errBox"), acts = [];
+    let kicker = "Xatolik", title = "Video tayyorlanmadi";
+    if (kind === "limit") {
+      kicker = "Limit tugagan"; title = "Tarif limitingiz tugadi";
+      acts.push(`<a class="btn btn-primary" href="#tariflar">Tariflarga o'tish</a>`, `<a class="btn" href="#taklif">Do'st taklif qilib +1 video olish</a>`);
+    } else if (kind === "long") {
+      kicker = "Davomiylik chegarasi"; title = "Video tarif uzunligidan uzun";
+      acts.push(`<a class="btn btn-primary" href="#tariflar">Tarifni oshirish</a>`);
+    } else if (kind === "youtube") {
+      kicker = "YouTube cheklovi"; title = "YouTube videoni bermadi";
+      acts.push(`<a class="btn btn-primary" href="https://t.me/${bot()}" target="_blank" rel="noopener">Botga fayl yuborish</a>`, `<button class="btn" type="button" data-focus-url>Boshqa havola</button>`);
+    } else {
+      acts.push(`<button class="btn btn-primary" type="button" data-focus-url>Qayta urinish</button>`);
+    }
+    $("errKicker").textContent = kicker; $("errTitle").textContent = title; $("errText").textContent = text || "";
+    $("errActions").innerHTML = acts.join("");
+    box.classList.remove("hidden");
+    box.scrollIntoView({ behavior: RM() ? "auto" : "smooth", block: "center" });
+  }
+  function classify(status, text) {
+    const t = String(text || "").toLowerCase();
+    if (status === 402 && t.includes("uzun")) return "long";
+    if (status === 402) return "limit";
+    if (t.includes("youtube") && (t.includes("ruxsat") || t.includes("bermadi"))) return "youtube";
+    if (t.includes("juda uzun")) return "long";
+    return "other";
   }
 
   /* ---------- dublyaj ---------- */
@@ -108,9 +194,12 @@
   function paint(d) {
     const pct = Math.max(0, Math.min(100, d.progress || 0));
     $("pBar").style.width = pct + "%"; $("pPct").textContent = pct + "%";
-    $("pText").textContent = d.message || "Bajarilmoqda...";
+    $("pText").textContent = d.message || "Bajarilmoqda…";
+    if (d.title && d.title !== "Yuklanmoqda...") $("pTitle").textContent = d.title;
     document.querySelectorAll(".steps li").forEach((li, i) => {
-      li.className = pct >= STEPS[i][1] ? "done" : pct >= STEPS[i][0] ? "on" : "";
+      const done = pct >= STEPS[i][1], on = !done && pct >= STEPS[i][0];
+      li.className = done ? "done" : on ? "on" : "";
+      li.querySelector("small").textContent = done ? "Tayyor" : on ? "Jarayonda" : "Kutilmoqda";
     });
   }
   function resetUI() {
@@ -119,26 +208,26 @@
   }
   async function submit(e) {
     e.preventDefault();
-    const url = $("youtubeUrl").value.trim(); if (!url) return;
+    const url = $("youtubeUrl").value.trim();
+    if (!url || !ytId(url)) { toast("To'liq YouTube havolasini qo'ying (youtube.com yoki youtu.be)."); $("youtubeUrl").focus(); return; }
     if (!me) { startLogin(); return; }
-    const voice = document.querySelector('input[name="voice"]:checked').value;
-    $("submitBtn").disabled = true; $("result").classList.add("hidden");
-    $("progress").classList.remove("hidden"); paint({ progress: 3, message: "Boshlanmoqda..." });
-    $("progress").scrollIntoView({ behavior: "smooth", block: "center" });
-    const r = await api("/api/dub", { method: "POST", body: JSON.stringify({ url, voice_gender: voice }) });
+    $("errBox").classList.add("hidden"); $("result").classList.add("hidden");
+    $("submitBtn").disabled = true; $("pTitle").textContent = "Video tayyorlanmoqda";
+    $("progress").classList.remove("hidden"); paint({ progress: 3, message: "Boshlanmoqda…" });
+    $("progress").scrollIntoView({ behavior: RM() ? "auto" : "smooth", block: "center" });
+    const r = await api("/api/dub", { method: "POST", body: JSON.stringify({ url, voice_gender: $("voice").value }) });
     if (!r.ok) {
       resetUI();
       if (r.status === 401) { startLogin(); return; }
-      toast(typeof r.data.detail === "string" ? r.data.detail : "So'rovda xatolik", 6000);
-      if (r.status === 402) location.hash = "#tariflar";
-      return;
+      const msg = typeof r.data.detail === "string" ? r.data.detail : "So'rovda xatolik. Qayta urinib ko'ring.";
+      showError(classify(r.status, msg), msg); return;
     }
     jobId = r.data.job_id;
     r.data.status === "completed" ? details(jobId) : listen(jobId);
   }
   function finish(d) {
     if (d.status === "completed") { resetUI(); showResult(d); loadMe(); }
-    else if (d.status === "failed") { resetUI(); toast("Xatolik: " + (d.error || d.message || "noma'lum"), 8000); }
+    else if (d.status === "failed") { resetUI(); const m = d.error || d.message || "Noma'lum xatolik"; showError(classify(0, m), m); }
   }
   function listen(id) {
     if (es) es.close();
@@ -155,81 +244,99 @@
   }
   async function details(id) {
     const r = await api(`/api/progress/${id}`);
-    if (r.data.status === "expired") { resetUI(); toast(r.data.message || "Fayl muddati tugagan.", 6000); return; }
+    if (r.data.status === "expired") { resetUI(); showError("other", r.data.message || "Fayl muddati tugagan."); return; }
     finish(r.data);
   }
-  function showResult(d, titleOverride, idOverride) {
-    $("rTitle").textContent = titleOverride || d.title || "Tayyor video";
+  function segHtml(segs) {
+    return segs.length ? segs.map((s) => `<div class="seg"><time>${clock(s.start)}</time><p>${esc(s.translated_text || s.text)}</p>${s.text && s.translated_text && s.text !== s.translated_text ? `<small>${esc(s.text)}</small>` : ""}</div>`).join("")
+      : '<p class="sm faint" style="padding:12px 0">Matn mavjud emas.</p>';
+  }
+  function showResult(d) {
+    const id = d.job_id || d.id || jobId || "";
+    $("rTitle").textContent = d.title || "Tayyor video";
     const v = $("rVideo"); v.src = d.video_url; v.load();
-    const rid = idOverride || d.job_id || d.id || jobId || "";
-    $("rDownload").href = rid ? "/d/" + rid + "/file" : d.video_url;
-    $("rCopy").dataset.id = idOverride || d.job_id || d.id || jobId || "";
+    $("rDownload").href = id ? `/d/${id}/file` : d.video_url;
+    $("rCopy").dataset.id = id;
     const segs = d.segments || [];
-    $("rSegs").innerHTML = segs.length
-      ? segs.map((s) => `<p>${esc(s.translated_text || s.text)}${s.text && s.text !== s.translated_text ? `<small>${esc(s.text)}</small>` : ""}</p>`).join("")
-      : '<p style="border:0">Matn mavjud emas.</p>';
+    $("rSegs").innerHTML = segHtml(segs);
+    $("rSegs")._text = segs.map((s) => s.translated_text || s.text).join("\n");
     $("result").classList.remove("hidden");
-    $("result").scrollIntoView({ behavior: "smooth", block: "center" });
-    loadHistory();
+    $("result").scrollIntoView({ behavior: RM() ? "auto" : "smooth", block: "start" });
   }
 
-  /* ---------- videolarim ---------- */
+  /* ---------- Videolarim, tavsiyalar, TOP-10 ---------- */
+  function vcard(o) {
+    const th = o.thumb ? ` style="background-image:url('${esc(o.thumb)}')"` : "";
+    return `<article class="vcard"><div class="thumb"${th}></div><div class="vbody">
+      <div class="vmeta"><span>${esc(o.meta)}</span>${o.tag ? `<span class="tag">${esc(o.tag)}</span>` : ""}</div>
+      <h4>${esc(o.title)}</h4><div class="actions">${o.actions}</div></div></article>`;
+  }
   async function loadHistory() {
     if (!me) return;
     const r = await api("/api/user/history"); if (!r.ok) return;
-    const h = r.data.history || [], box = $("history"), recs = r.data.recommendations || [];
-    $("videolarim").classList.toggle("hidden", h.length === 0 && recs.length === 0);
+    const h = r.data.history || [], recs = r.data.recommendations || [];
+    $("history").innerHTML = h.map((it) => vcard({
+      thumb: thumbOf(it.youtube_url, it.thumbnail), meta: fmtDate(it.created_at),
+      tag: it.voice_gender === "female" ? "Ayol ovozi" : "Erkak ovozi", title: it.video_title || "Video",
+      actions: it.expired ? '<span class="xs faint">Muddati tugagan</span>'
+        : `<a class="btn btn-primary" href="/d/${esc(it.id)}" target="_blank" rel="noopener">Ko'rish</a><button class="btn" type="button" data-copy="${esc(it.id)}">Havola</button><a class="btn btn-ghost" href="/d/${esc(it.id)}/file">Yuklab olish</a>`,
+    })).join("");
+    $("histEmpty").classList.toggle("hidden", h.length > 0);
     $("recsBox").classList.toggle("hidden", recs.length === 0);
-    $("recs").innerHTML = recs.map((it) => {
-      const date = it.opened_at ? new Date(it.opened_at).toLocaleDateString("uz-UZ") : "";
-      return `<div class="item"><div><h4>${esc(it.title || "Video")}</h4><small>${date} · ${Math.round((it.duration || 0) / 60)} daqiqa</small></div>
-        <div class="grp"><a class="btn btn-line" href="${esc(it.url)}" target="_blank" rel="noopener">Ko'rish</a><a class="btn btn-ink" href="${esc(it.download)}">Yuklab olish</a></div></div>`;
-    }).join("");
-    box.innerHTML = h.map((it, i) => {
-      const live = !it.expired && it.video_url;
-      const date = it.created_at ? new Date(it.created_at).toLocaleDateString("uz-UZ") : "";
-      return `<div class="item ${live ? "" : "off"}"><div><h4>${esc(it.video_title || "Video")}</h4>
-        <small>${date} · ${it.voice_gender === "female" ? "Madina" : "Sardor"}${live ? (it.permanent ? " · doimiy saqlanadi" : "") : " · muddati tugagan (24 soat)"}</small></div>
-        ${live ? `<div class="grp"><button class="btn btn-line" data-play="${i}" type="button">Ko'rish</button><button class="btn btn-line" data-copy="${esc(it.id)}" type="button">Havola</button><a class="btn btn-ink" href="/d/${esc(it.id)}/file">Yuklab olish</a></div>` : ""}</div>`;
-    }).join("");
-    box._items = h;
+    $("recs").innerHTML = recs.map((it) => `<div class="row"><div><p class="xs" style="color:var(--color-accent)">Kanal tavsiyasi · limitdan ayirilmagan</p><h4>${esc(it.title || "Video")}</h4><p class="xs faint">${mins(it.duration)} daqiqa · o'zbekcha ovoz va subtitr</p></div><a class="btn btn-sm" href="${esc(it.url)}" target="_blank" rel="noopener">Ko'rish</a></div>`).join("");
   }
-
-  function copyLink(id) {
-    if (!id) return;
-    const url = location.origin + "/d/" + id;
-    (navigator.clipboard ? navigator.clipboard.writeText(url) : Promise.reject()).then(() => toast("Havola nusxalandi. Ochsangiz, video ko'rinadi."), () => toast(url, 9000));
+  async function loadTop() {
+    const r = await api("/api/top10"); const items = (r.data && r.data.items) || [];
+    $("top10").classList.toggle("hidden", items.length === 0);
+    $("top").innerHTML = items.map((it, i) => vcard({
+      thumb: it.video_key ? `https://i.ytimg.com/vi/${it.video_key}/hqdefault.jpg` : "", meta: `#${i + 1}`, tag: `${mins(it.duration)} daqiqa`,
+      title: it.title, actions: `<a class="btn btn-block" href="/v/${esc(it.id)}" target="_blank" rel="noopener">Ko'rish</a>`,
+    })).join("");
+  }
+  async function loadPayments() {
+    const r = await api("/api/user/payments"); const rows = (r.data && r.data.payments) || [];
+    if (!rows.length) return;
+    const ST = { paid: '<span class="ok">To\'langan</span>', review: "Tekshirilmoqda", pending: "Kutilmoqda", prepared: "Kutilmoqda", cancelled: "Bekor qilingan", rejected: "Rad etilgan" };
+    $("payRows").innerHTML = rows.map((p) => `<tr><td>${esc(fmtDate(p.created_at))}</td><td>${esc(p.plan_name)} (${p.provider === "click" ? "Click" : "Bot"})</td><td>${money(p.amount)} so'm</td><td>${ST[p.status] || esc(p.status)}</td></tr>`).join("");
   }
 
   /* ---------- ulash ---------- */
   document.addEventListener("click", (e) => {
     const t = e.target;
     const plan = t.closest("[data-plan]"); if (plan) { buy(plan.dataset.plan); return; }
-    const play = t.closest("[data-play]");
-    if (play) { const it = $("history")._items[+play.dataset.play]; showResult({ video_url: it.video_url, title: it.video_title, segments: [] }, it.video_title, it.id); return; }
-    const cp = t.closest("[data-copy]"); if (cp) { copyLink(cp.dataset.copy); return; }
+    const cp = t.closest("[data-copy]"); if (cp) { copy(location.origin + "/d/" + cp.dataset.copy, "Havola nusxalandi: ochgan odam videoni ko'radi."); return; }
+    const fu = t.closest("[data-focus-url]"); if (fu) { e.preventDefault(); focusUrl(); return; }
     if (t.closest("[data-close]")) closeMenu();
     if (!t.closest(".auth")) closeMenu();
   });
-  $("rCopy").addEventListener("click", () => copyLink($("rCopy").dataset.id));
+  $("rCopy").addEventListener("click", () => { const id = $("rCopy").dataset.id; if (id) copy(location.origin + "/d/" + id, "Havola nusxalandi: ochgan odam videoni ko'radi."); });
+  $("rSegsCopy").addEventListener("click", () => { if ($("rSegs")._text) copy($("rSegs")._text, "Tarjima matni nusxalandi"); });
+  $("rAgain").addEventListener("click", () => { $("result").classList.add("hidden"); $("youtubeUrl").value = ""; focusUrl(); });
   $("loginBtn").addEventListener("click", startLogin);
   $("lmClose").addEventListener("click", stopLogin);
   $("loginModal").addEventListener("click", (e) => { if (e.target === $("loginModal")) stopLogin(); });
-  $("userBtn").addEventListener("click", () => $("userMenu").classList.toggle("hidden"));
-  $("logoutBtn").addEventListener("click", logout);
-  $("refBtn").addEventListener("click", () => {
-    closeMenu(); if (!window._ref) return;
-    (navigator.clipboard ? navigator.clipboard.writeText(window._ref) : Promise.reject()).then(() => toast("Havola nusxalandi: do'stingizga yuboring"), () => toast(window._ref, 8000));
+  $("loginModal").addEventListener("keydown", (e) => {
+    if (e.key !== "Tab") return;
+    const f = [...$("loginModal").querySelectorAll("a[href],button")].filter((el) => el.offsetParent !== null);
+    if (!f.length) return;
+    const first = f[0], last = f[f.length - 1];
+    if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+    else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
   });
+  $("userBtn").addEventListener("click", () => { const open = $("userMenu").classList.toggle("hidden") === false; $("userBtn").setAttribute("aria-expanded", String(open)); });
+  $("logoutBtn").addEventListener("click", logout);
+  $("refCopy").addEventListener("click", () => { if ($("refLink").value) copy($("refLink").value, "Havola nusxalandi: do'stingizga yuboring"); });
   $("dubForm").addEventListener("submit", submit);
-  $("rAgain").addEventListener("click", () => { $("result").classList.add("hidden"); $("youtubeUrl").value = ""; $("youtubeUrl").focus(); window.scrollTo({ top: 0, behavior: "smooth" }); });
   document.addEventListener("keydown", (e) => { if (e.key === "Escape") { stopLogin(); closeMenu(); } });
 
   (async function init() {
-    try { const r = await fetch("/api/config"); cfg = await r.json(); } catch (e) {}
-    if (cfg.telegram_bot) $("botLink").href = "https://t.me/" + cfg.telegram_bot;
-    if (cfg.telegram_bot) $("partnerBtn").href = "https://t.me/" + cfg.telegram_bot + "?start=hamkor";
-    try { const w = await (await fetch("/api/partner/stats")).json(); if (w.waitlist) $("wlCount").textContent = "Hozir waitlistda: " + w.waitlist + " kishi"; } catch (e) {}
-    renderPlans(); loadMe();
+    try { cfg = await (await fetch("/api/config")).json(); } catch (e) {}
+    const b = bot();
+    $("botLink").href = `https://t.me/${b}`; $("botLink").textContent = "@" + b;
+    $("partnerBtn").href = `https://t.me/${b}?start=hamkor`; $("topBot").href = `https://t.me/${b}?start=top10`;
+    try { const w = await (await fetch("/api/partner/stats")).json(); if (w.waitlist != null) $("wlCount").textContent = `${w.waitlist} kishi`; } catch (e) {}
+    const q = new URLSearchParams(location.search).get("v");
+    if (q) $("youtubeUrl").value = q;
+    renderPlans(); loadMe(); loadTop();
   })();
 })();
