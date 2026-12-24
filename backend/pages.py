@@ -40,7 +40,7 @@ def _clock(sec: float) -> str:
 
 
 def watch(title: str, src: str, dl: str, note: str, segments: List[Dict[str, Any]], tag: str,
-          source_url: str = "", minutes: float = 0) -> HTMLResponse:
+          source_url: str = "", minutes: float = 0, srt: str = "") -> HTMLResponse:
     bot = TELEGRAM_BOT_USERNAME or "tilmoch_bek_bot"
     segs = [s for s in (segments or []) if (s.get("translated_text") or s.get("text"))]
     seg_html = "".join(
@@ -58,6 +58,7 @@ def watch(title: str, src: str, dl: str, note: str, segments: List[Dict[str, Any
     <div class="tags"><span class="tag">{e(tag)}</span>{dur}{src_link}</div>
     <h1>{e(title)}</h1>
     <div class="actions"><a class="btn btn-primary" href="{e(dl)}" download>Yuklab olish</a>
+      {f'<a class="btn" href="{e(srt)}" download>Subtitr (.srt)</a>' if (srt and segs) else ''}
       <button class="btn" id="share" type="button">Havolani nusxalash</button></div>
     <p class="xs faint" style="margin-top:12px">{e(note)}</p>
     <div class="ctabox"><div><h2 class="h3">O'zingizning videongizni tarjima qilmoqchimisiz?</h2>

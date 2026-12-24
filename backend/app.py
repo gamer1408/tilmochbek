@@ -212,7 +212,7 @@ async def google_auth(req: GoogleAuthRequest, request: Request, db: AsyncSession
 
     user = (await db.execute(select(User).where((User.google_id == google_id) | (User.email == email)))).scalar_one_or_none()
     if not user:
-        user = User(email=email, full_name=full_name, avatar_url=avatar_url, google_id=google_id)
+        user = User(email=email, full_name=full_name, avatar_url=avatar_url, google_id=google_id, signup_source="sayt")
         db.add(user)
     else:
         user.full_name = full_name
@@ -516,12 +516,47 @@ async def watch_dub(job_id: str, db: AsyncSession = Depends(get_db)):
     if key:
         return pages.watch(title, await asyncio.to_thread(storage.presign_get, key), f"/d/{job_id}/file",
                            "Bu video doimiy saqlanadi: istalgan vaqt shu havola yoki bot orqali qayta ochasiz.",
-                           _job_segments(job), "Doimiy saqlanadi", src_url, (job.video_duration or 0) / 60)
+                           _job_segments(job), "Doimiy saqlanadi", src_url, (job.video_duration or 0) / 60, f"/d/{job_id}/srt")
     left = max(0.0, FILE_TTL_HOURS * 3600 - (time.time() - path.stat().st_mtime))
     h, m = int(left // 3600), int(left % 3600 // 60)
     return pages.watch(title, f"/d/{job_id}/video#t=0.001", f"/d/{job_id}/file",
                        f"Bu havola yana {h} soat {m} daqiqa ishlaydi, keyin video o'chiriladi.",
-                       _job_segments(job), "Ulashilgan video", src_url, (job.video_duration or 0) / 60)
+                       _job_segments(job), "Ulashilgan video", src_url, (job.video_duration or 0) / 60, f"/d/{job_id}/srt")
+
+
+def _srt_time(sec) -> str:
+    ms = max(0, int(round(float(sec or 0) * 1000)))
+    return f"{ms // 3600000:02d}:{ms // 60000 % 60:02d}:{ms // 1000 % 60:02d},{ms % 1000:03d}"
+
+
+def build_srt(segments: list) -> str:
+    """Tarjima matnidan SRT subtitr (YouTube, CapCut, Premiere qabul qiladi)."""
+    out, n = [], 0
+    for s in segments or []:
+        text = " ".join(str(s.get("translated_text") or s.get("text") or "").split())
+        if not text:
+            continue
+        start = float(s.get("start") or 0)
+        end = float(s.get("end") or 0)
+        if end <= start:
+            end = start + max(1.5, min(7.0, len(text) / 15))
+        n += 1
+        out.append(f"{n}\n{_srt_time(start)} --> {_srt_time(end)}\n{text}\n")
+    return "\n".join(out)
+
+
+@app.get("/d/{job_id}/srt")
+async def download_srt(job_id: str, db: AsyncSession = Depends(get_db)):
+    """O'zbekcha subtitr fayli (.srt)."""
+    job, _path, _key = await _live_job(job_id, db)
+    segs = _job_segments(job) if job else []
+    if not segs:
+        raise HTTPException(status_code=404, detail="Subtitr topilmadi")
+    name = _safe_filename(job.video_title)[:-4] + ".srt"
+    from urllib.parse import quote
+    return PlainTextResponse("\ufeff" + build_srt(segs), media_type="application/x-subrip; charset=utf-8",
+                             headers={"Content-Disposition": f"attachment; filename=\"subtitr.srt\"; filename*=UTF-8''{quote(name)}",
+                                      "Cache-Control": "private, max-age=600"})
 
 
 @app.get("/d/{job_id}/video")

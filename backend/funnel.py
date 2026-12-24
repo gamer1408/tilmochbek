@@ -503,6 +503,11 @@ def _label(d: Dict[str, Tuple[str, str]], k: Optional[str]) -> str:
     return (v[0] if isinstance(v, tuple) else v).split(" ", 1)[-1] if v else ""
 
 
+def _src(u) -> str:
+    """Foydalanuvchi qayerdan kelgan (eski foydalanuvchilarda belgi yo'q)."""
+    return (getattr(u, "signup_source", None) or "") or ("sayt" if not u.telegram_id else "noma'lum")
+
+
 def _counts(values: List[str]) -> str:
     c: Dict[str, int] = {}
     for v in values:
@@ -626,6 +631,8 @@ async def build_feed_xlsx() -> Tuple[str, Dict[str, int]]:
         ["Hajm bo'yicha (oyiga)", _counts([VOLUMES.get(u.quiz_volume or "", "") for u in users.values()])],
         ["Mavzu bo'yicha", _counts([_label(TOPICS, u.quiz_topic) for u in users.values()])],
         ["Qo'ng'iroq so'raganlar", sum(1 for u in users.values() if u.call_requested_at)],
+        ["Manba bo'yicha (ro'yxatdan o'tganlar)", _counts([_src(u) for u in users.values()])],
+        ["Manba bo'yicha (to'laganlar)", _counts([_src(users[uid]) for uid in paid_by_user if uid in users])],
         ["Yuborilgan havolalar (jami)", len(links)],
         ["  shundan tayyor bo'lgan", link_stats.get("completed", 0) + link_stats.get("cached", 0)],
         ["  shundan xato bilan tugagan", link_stats.get("failed", 0)],
@@ -681,17 +688,17 @@ async def build_feed_xlsx() -> Tuple[str, Dict[str, int]]:
         uj = per_user.get(u.id, [])
         ok = [j for j in uj if j.status == "completed"]
         ref = users.get(u.referred_by) if u.referred_by else None
-        urows.append([u.id, u.full_name, uname(u), ulink(u), u.telegram_id or "", _fmt(u.created_at, False),
+        urows.append([u.id, u.full_name, uname(u), ulink(u), u.telegram_id or "", _fmt(u.created_at, False), _src(u),
                       u.plan or "free", _fmt(u.plan_expires_at, False), len(uj), len(ok),
                       round(sum(float(j.video_duration or 0) for j in ok) / 60), len(paid_by_user.get(u.id, [])),
                       sum(paid_by_user.get(u.id, [])), _label(GOALS, u.quiz_goal), VOLUMES.get(u.quiz_volume or "", ""),
                       _label(TOPICS, u.quiz_topic), "ha" if u.call_requested_at else "",
                       (ref.full_name if ref else ""), _fmt(max((j.created_at for j in uj if j.created_at), default=None))])
     sheet(wb.create_sheet("Foydalanuvchilar"),
-          ["ID", "Ism", "Username", "Yozish havolasi", "Telegram ID", "Ro'yxatdan o'tgan", "Tarif", "Tarif tugashi",
+          ["ID", "Ism", "Username", "Yozish havolasi", "Telegram ID", "Ro'yxatdan o'tgan", "Manba", "Tarif", "Tarif tugashi",
            "So'rovlar", "Muvaffaqiyatli", "Daqiqa", "To'lovlar", "To'lagan, so'm", "Maqsad", "Hajm (oyiga)", "Mavzu",
            "Qo'ng'iroq so'ragan", "Kim taklif qilgan", "Oxirgi so'rov"],
-          urows, [6, 22, 16, 28, 14, 12, 9, 12, 9, 9, 8, 8, 11, 14, 12, 16, 9, 20, 16], link_cols=(4,))
+          urows, [6, 22, 16, 28, 14, 12, 12, 9, 12, 9, 9, 8, 8, 11, 14, 12, 16, 9, 20, 16], link_cols=(4,))
 
     # 5. Tavsiyalar ochilishi
     rrows = [[r.title, f"https://youtu.be/{r.video_key}" if r.video_key else "", round(float(r.duration or 0) / 60, 1),
@@ -703,6 +710,44 @@ async def build_feed_xlsx() -> Tuple[str, Dict[str, int]]:
     path = str(Path(TEMP_DIR) / f"tilmochbek_feed_{utcnow() + TZ:%Y-%m-%d_%H-%M}.xlsx")
     wb.save(path)
     return path, {"users": total_users, "paying": paying, "jobs": len(jobs), "ok": ok_jobs, "videos": len(vids)}
+
+
+BONUS_MAX = 20
+
+
+async def handle_bonus_admin(message: types.Message):
+    """Admin: /bonus <telegram_id yoki @username> [soni] [sabab] - bepul video qo'shadi (stories, tanlov va h.k.)."""
+    tb = _tb()
+    if not await tb.is_admin_user(message.bot, message.from_user.id):
+        return
+    args = (message.text or "").split()[1:]
+    if not args:
+        await message.answer("Foydalanish: /bonus <telegram_id yoki @username> [soni=1] [sabab]\n"
+                             "Masalan: /bonus @ali 1 stories")
+        return
+    who = args[0].lstrip("@")
+    n = int(args[1]) if len(args) > 1 and args[1].isdigit() else 1
+    n = max(1, min(BONUS_MAX, n))
+    reason = " ".join(args[2:] if len(args) > 1 and args[1].isdigit() else args[1:]).strip().lower()
+    async with get_db_context() as db:
+        q = select(User).where(User.telegram_id == int(who)) if who.isdigit() else \
+            select(User).where(func.lower(User.telegram_username) == who.lower())
+        user = (await db.execute(q)).scalars().first()
+        if not user:
+            await message.answer("Foydalanuvchi topilmadi (u avval botda /start bosishi kerak).")
+            return
+        user.bonus_videos = (user.bonus_videos or 0) + n
+        await db.commit()
+        tg_id, name, total = user.telegram_id, user.full_name, user.bonus_videos
+    await message.answer(f"✅ {name}: +{n} video qo'shildi (bonus jami: {total}).")
+    if tg_id:
+        why = ("Stories'da bizni belgilaganingiz uchun rahmat!" if reason.startswith("stor")
+               else "Sizga sovg'a!")
+        try:
+            await message.bot.send_message(tg_id, f"🎁 {why} Hisobingizga <b>+{n} ta bepul video</b> qo'shildi.\n"
+                                                  "YouTube havolani yuboring, darrov boshlaymiz.", parse_mode="HTML")
+        except Exception as e:
+            logger.info(f"bonus xabari yuborilmadi: {e}")
 
 
 async def handle_feed_admin(message: types.Message):
@@ -729,6 +774,7 @@ def register(d):
     from aiogram.filters import Command
     d.message.register(handle_top10_command, Command("top", "top10"))
     d.message.register(handle_feed_admin, Command("feed"))
+    d.message.register(handle_bonus_admin, Command("bonus"))
     d.callback_query.register(handle_top10_callback, F.data == "top10")
     d.callback_query.register(handle_top_item, F.data.startswith("top:"))
     d.callback_query.register(handle_quiz, F.data.startswith("q:"))

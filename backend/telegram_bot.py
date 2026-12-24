@@ -126,6 +126,26 @@ async def safe_edit(msg: types.Message, text: str, **kw):
         logger.debug(f"edit_text skipped: {e}")
 
 
+_MAGNET_RE = re.compile(r"(ig|tt|yt|fb|tg)_[a-z0-9_]{1,28}")
+
+
+def _clean_src(s: str) -> str:
+    return re.sub(r"[^a-z0-9_]", "", (s or "").lower())[:32]
+
+
+def source_from_start(arg: Optional[str]) -> str:
+    """start= belgisidan foydalanuvchi qayerdan kelganini aniqlaydi (/feed hisobotidagi «Manba» ustuni)."""
+    if not arg:
+        return "bot"
+    if arg.startswith("ref_"):
+        return "taklif"
+    if arg.startswith(("link_", "buy_")) or arg == "hamkor":
+        return "sayt"
+    if arg.startswith(("t_", "v_")):
+        return _clean_src(arg.split("__", 1)[1] if "__" in arg else "") or "kanal"
+    return _clean_src(arg) or "bot"
+
+
 async def get_or_create_telegram_user(tg_user: types.User, start_arg: Optional[str] = None) -> User:
     """Finds or registers a Telegram user; supports web account linking (link_) and referrals (ref_)."""
     async with get_db_context() as db:
@@ -151,7 +171,8 @@ async def get_or_create_telegram_user(tg_user: types.User, start_arg: Optional[s
             referrer_id = None  # mavjud bo'lmagan havola
         new_user = User(email=None, full_name=full_name, telegram_id=tg_user.id,
                         telegram_username=tg_user.username, referred_by=referrer_id,
-                        bonus_videos=INVITED_BONUS_VIDEOS if referrer_id else 0)
+                        bonus_videos=INVITED_BONUS_VIDEOS if referrer_id else 0,
+                        signup_source=source_from_start(start_arg))
         db.add(new_user)
         await db.commit()
         await db.refresh(new_user)
@@ -464,7 +485,7 @@ async def handle_start_command(message: types.Message):
         return
     if arg0.startswith("buy_"):
         # saytdagi "Sotib olish" tugmasi: foydalanuvchini tarif ekraniga olib boramiz
-        await get_or_create_telegram_user(message.from_user)
+        await get_or_create_telegram_user(message.from_user, arg0)
         await handle_plans_command(message)
         return
     if arg0 == "hamkor":
@@ -473,9 +494,9 @@ async def handle_start_command(message: types.Message):
         await message.answer(PARTNER_TEXT, parse_mode=ParseMode.HTML)
         await message.answer(_joined_text(pos, total), reply_markup=partner_keyboard(pos), parse_mode=ParseMode.HTML)
         return
-    if arg0 == "top10":
-        # reels/postdagi sovg'a havolasi: t.me/bot?start=top10
-        user = await get_or_create_telegram_user(message.from_user)
+    if arg0 == "top10" or _MAGNET_RE.fullmatch(arg0):
+        # reels/postdagi sovg'a havolasi: t.me/bot?start=top10, Instagram izoh-voronkasi: start=ig_dars va h.k.
+        user = await get_or_create_telegram_user(message.from_user, arg0)
         from backend import funnel
         async with get_db_context() as db:
             usage = await get_usage(db, user)
@@ -484,7 +505,7 @@ async def handle_start_command(message: types.Message):
         return
     if arg0.startswith("t_"):
         # kanaldagi «Butun darsni o'zbekcha eshit» tugmasi: t.me/bot?start=t_<tasodifiy ID>[__manba]
-        user = await get_or_create_telegram_user(message.from_user)
+        user = await get_or_create_telegram_user(message.from_user, arg0)
         await _send_recommendation(message, user, arg0[2:].split("__", 1)[0])
         return
     user = await get_or_create_telegram_user(message.from_user, arg0 or None)
@@ -800,7 +821,8 @@ async def process_job(chat_id: int, status_msg: types.Message, source: str, is_y
         link = f"{PUBLIC_BASE_URL}/d/{job_id}" if is_public_url(PUBLIC_BASE_URL) else None
         kb = InlineKeyboardMarkup(inline_keyboard=[
             [InlineKeyboardButton(text=_link_btn_text(), url=link)],
-            [InlineKeyboardButton(text="📂 Videolarim", callback_data="history")]]) if link else None
+            [InlineKeyboardButton(text="📄 Subtitr (.srt)", url=f"{link}/srt"),
+             InlineKeyboardButton(text="📂 Videolarim", callback_data="history")]]) if link else None
         # Katta videoni qayta siqish (Railway'da sekin va sifatni buzadi) o'rniga yuklab olish havolasi beramiz.
         if out_path.stat().st_size > TG_UPLOAD_LIMIT and os.getenv("TG_SHRINK", "0") == "1":
             await safe_edit(status_msg, "🗜 Video Telegram uchun siqilmoqda...")
@@ -877,7 +899,8 @@ async def _deliver_cached(msg: types.Message, user: User, url: str, gender: str)
                 thumbnail=cached.get("thumbnail"), segments_json=json.dumps(cached.get("segments", []), ensure_ascii=False)))
             await db.commit()
         kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=_link_btn_text(), url=f"{PUBLIC_BASE_URL}/d/{job_id}")],
-                                                   [InlineKeyboardButton(text="📂 Videolarim", callback_data="history")]])
+                                                   [InlineKeyboardButton(text="📄 Subtitr (.srt)", url=f"{PUBLIC_BASE_URL}/d/{job_id}/srt"),
+                                                    InlineKeyboardButton(text="📂 Videolarim", callback_data="history")]])
         await safe_edit(msg, f"✅ <b>{esc(title[:200])}</b>\n⏱ {float(cached.get('duration') or 0) / 60:.1f} daqiqa · 🎙 Tilmochbek\n\n"
                              f"Bu video avval tayyorlangan edi, shuning uchun darrov tayyor va limitingizdan ayirilmadi.\n{_link_note()}",
                         parse_mode=ParseMode.HTML, reply_markup=kb)

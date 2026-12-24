@@ -105,6 +105,7 @@ def run_sqlite_migrations():
                 ("call_requested_at", "ALTER TABLE users ADD COLUMN call_requested_at DATETIME"),
                 ("first_offer_until", "ALTER TABLE users ADD COLUMN first_offer_until DATETIME"),
                 ("followup_stage", "ALTER TABLE users ADD COLUMN followup_stage INTEGER DEFAULT 0"),
+                ("signup_source", "ALTER TABLE users ADD COLUMN signup_source VARCHAR(32)"),
             ]:
                 if col not in user_cols:
                     cursor.execute(ddl)
