@@ -126,3 +126,23 @@ def test_warp_config_and_off_by_default(monkeypatch):
     conf = warp.config_for("[Peer]\nEndpoint = engage.cloudflareclient.com:2408\n", 500)
     assert "engage.cloudflareclient.com:500\n" in conf and "[Socks5]" in conf
     assert warp.tunnel_ok(port=1, timeout=1) is False
+
+
+def test_download_retries_without_cookies(monkeypatch, tmp_path):
+    from backend.pipeline import downloader as d
+    monkeypatch.setenv("YTDLP_PROXY", "socks5h://127.0.0.1:1")
+    monkeypatch.setattr(d, "RETRY_PAUSE_S", 0)
+    seen = []
+    def audio(url, job_dir, proxy="", cookies=True):
+        seen.append((bool(proxy), cookies))
+        if len(seen) < 3:
+            raise RuntimeError("SSL: UNEXPECTED_EOF_WHILE_READING")
+        return "ok"
+    assert d._with_retries(audio, "u", tmp_path) == "ok" and seen == [(True, True), (True, False), (True, False)]
+    seen.clear()
+    def private(url, job_dir, **kw):
+        seen.append(1)
+        raise RuntimeError("Private video")
+    with pytest.raises(RuntimeError):
+        d._with_retries(private, "u", tmp_path)
+    assert len(seen) == 1

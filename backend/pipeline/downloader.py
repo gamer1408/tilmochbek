@@ -1,3 +1,4 @@
+import time
 import os
 import logging
 import subprocess
@@ -20,7 +21,7 @@ def _skip_live(info, *, incomplete=False):
     return None
 
 
-def _direct_download_youtube_audio(url: str, job_dir: Path) -> Dict[str, Any]:
+def _direct_download_youtube_audio(url: str, job_dir: Path, proxy: str = '', cookies: bool = True) -> Dict[str, Any]:
     """
     Rapid Audio Ingestion:
     Downloads ONLY the lightweight audio stream from YouTube in 2-3 seconds,
@@ -43,13 +44,15 @@ def _direct_download_youtube_audio(url: str, job_dir: Path) -> Dict[str, Any]:
         # JS challenge'ni deno bilan yechish (yt-dlp-ejs); player_client ni yt-dlp o'zi tanlaydi
         'js_runtimes': {'deno': {}},
         'remote_components': ['ejs:github'],
+        'retries': 5,
+        'extractor_retries': 5,
     }
     if ffmpeg_dir:
         ydl_opts['ffmpeg_location'] = ffmpeg_dir
-    if YTDLP_COOKIES_FILE and os.path.exists(YTDLP_COOKIES_FILE):
+    if cookies and YTDLP_COOKIES_FILE and os.path.exists(YTDLP_COOKIES_FILE):
         ydl_opts['cookiefile'] = YTDLP_COOKIES_FILE
-    if YTDLP_PROXY:
-        ydl_opts['proxy'] = YTDLP_PROXY
+    if proxy:
+        ydl_opts['proxy'] = proxy
 
     logger.info(f"Rapidly extracting audio stream from: {url}")
     with yt_dlp.YoutubeDL(ydl_opts) as ydl:
@@ -92,7 +95,7 @@ def _direct_download_youtube_audio(url: str, job_dir: Path) -> Dict[str, Any]:
         "url": url
     }
 
-def _direct_download_youtube_video_stream(url: str, job_dir: Path) -> str:
+def _direct_download_youtube_video_stream(url: str, job_dir: Path, proxy: str = '', cookies: bool = True) -> str:
     """
     Background Video Stream Ingestion:
     Downloads the video track concurrently while transcription & translation run.
@@ -114,13 +117,15 @@ def _direct_download_youtube_video_stream(url: str, job_dir: Path) -> str:
         # JS challenge'ni deno bilan yechish (yt-dlp-ejs); player_client ni yt-dlp o'zi tanlaydi
         'js_runtimes': {'deno': {}},
         'remote_components': ['ejs:github'],
+        'retries': 5,
+        'extractor_retries': 5,
     }
     if ffmpeg_dir:
         ydl_opts['ffmpeg_location'] = ffmpeg_dir
-    if YTDLP_COOKIES_FILE and os.path.exists(YTDLP_COOKIES_FILE):
+    if cookies and YTDLP_COOKIES_FILE and os.path.exists(YTDLP_COOKIES_FILE):
         ydl_opts['cookiefile'] = YTDLP_COOKIES_FILE
-    if YTDLP_PROXY:
-        ydl_opts['proxy'] = YTDLP_PROXY
+    if proxy:
+        ydl_opts['proxy'] = proxy
 
     logger.info(f"Downloading video stream in background: {url}")
     with yt_dlp.YoutubeDL(ydl_opts) as ydl:
@@ -148,6 +153,27 @@ def _direct_download_youtube_video_stream(url: str, job_dir: Path) -> str:
     logger.info(f"Video stream ready: {video_out} ({os.path.getsize(video_out)} bytes)")
     return video_out
 
+_FINAL_ERRORS = ("live stream", "private video", "video unavailable", "removed")
+RETRY_PAUSE_S = 2
+
+
+def _with_retries(fn, url: str, job_dir: Path):
+    """Ulanish uzilsa qayta urinadi: proxy + cookies, keyin cookies'siz, oxirida proxy'siz."""
+    proxy = os.getenv('YTDLP_PROXY', '').strip() or YTDLP_PROXY
+    plans = [(proxy, True), (proxy, False), (proxy, False), ('', True)] if proxy else [('', True), ('', False)]
+    for n, (px, cookies) in enumerate(plans, 1):
+        try:
+            return fn(url, job_dir, proxy=px, cookies=cookies)
+        except Exception as e:
+            logger.warning(f"Yuklash urinishi {n}/{len(plans)} (proxy={'ha' if px else 'yoq'}, "
+                           f"cookies={'ha' if cookies else 'yoq'}) yiqildi: {str(e)[:200]}")
+            if n == len(plans) or any(k in str(e).lower() for k in _FINAL_ERRORS):
+                raise
+            for part in job_dir.glob("*_raw.*" if "video" in fn.__name__ else "raw_audio.*"):
+                part.unlink(missing_ok=True)
+            time.sleep(RETRY_PAUSE_S)
+
+
 def download_youtube_audio(url: str, job_dir: Path) -> Dict[str, Any]:
     """Avval uy kompyuteridagi relay (agar ulangan bo'lsa), bo'lmasa to'g'ridan-to'g'ri yuklash."""
     from backend import relay
@@ -157,7 +183,7 @@ def download_youtube_audio(url: str, job_dir: Path) -> Dict[str, Any]:
             return relay.fetch_audio(url, job_dir)
         except Exception as e:
             logger.warning(f"Relay audio yiqildi, to'g'ridan-to'g'ri urinamiz: {e}")
-    return _direct_download_youtube_audio(url, job_dir)
+    return _with_retries(_direct_download_youtube_audio, url, job_dir)
 
 
 def download_youtube_video_stream(url: str, job_dir: Path) -> str:
@@ -168,7 +194,7 @@ def download_youtube_video_stream(url: str, job_dir: Path) -> str:
             return relay.fetch_video(url, job_dir)
         except Exception as e:
             logger.warning(f"Relay video yiqildi, to'g'ridan-to'g'ri urinamiz: {e}")
-    return _direct_download_youtube_video_stream(url, job_dir)
+    return _with_retries(_direct_download_youtube_video_stream, url, job_dir)
 
 
 def download_youtube_video(url: str, job_dir: Path) -> Dict[str, Any]:
