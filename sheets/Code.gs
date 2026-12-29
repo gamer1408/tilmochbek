@@ -21,6 +21,8 @@ function doPost(e) {
       writeTab(book, 'Manba', ['Oy', 'Manba', 'Yangi user'], body.stats.sources);
       PropertiesService.getScriptProperties().setProperty('updated', body.stats.updated);
       addChart(book.getSheetByName('Oylik'));
+      const users = body.stats.users;
+      if (users && users.length) writeTab(book, 'Foydalanuvchilar', users[0], users.slice(1));
     }
   } finally {
     lock.releaseLock();
@@ -30,10 +32,12 @@ function doPost(e) {
 
 function writeTab(book, name, head, rows) {
   const sheet = book.getSheetByName(name) || book.insertSheet(name);
-  sheet.getRange(1, 1, sheet.getMaxRows(), head.length).clearContent();
   const table = [head].concat(rows);
+  if (sheet.getMaxRows() < table.length) sheet.insertRowsAfter(sheet.getMaxRows(), table.length - sheet.getMaxRows());
+  if (sheet.getMaxColumns() < head.length) sheet.insertColumnsAfter(sheet.getMaxColumns(), head.length - sheet.getMaxColumns());
+  sheet.getRange(1, 1, sheet.getMaxRows(), head.length).clearContent();
   const range = sheet.getRange(1, 1, table.length, head.length);
-  sheet.getRange(1, 1, table.length, 1).setNumberFormat('@'); // sana matn bo'lib qolsin
+  range.setNumberFormat('@'); // sana va matnlar o'zgarmasin, formula ishlamasin
   range.setValues(table);
   sheet.getRange(1, 1, 1, head.length).setFontWeight('bold').setBackground('#0369A1').setFontColor('#FFFFFF');
   sheet.setFrozenRows(1);
@@ -53,7 +57,8 @@ function doGet() {
   if (!visitor || visitor !== me) return HtmlService.createHtmlOutput('Sahifa topilmadi.');
   const book = SpreadsheetApp.getActiveSpreadsheet();
   return HtmlService.createHtmlOutput(page(readTab(book, 'Oylik'), readTab(book, 'Kunlik'), readTab(book, 'Manba'),
-      PropertiesService.getScriptProperties().getProperty('updated') || ''))
+      PropertiesService.getScriptProperties().getProperty('updated') || '') +
+      usersBlock(book))
     .setTitle('Tilmochbek paneli').addMetaTag('viewport', 'width=device-width, initial-scale=1');
 }
 
@@ -107,4 +112,23 @@ function page(monthly, daily, sources, updated) {
     Math.min(100, Math.round(total / GOAL * 100)) + '%"></i></div></div>' +
     (months.length ? '<p>Oy: <select onchange="document.querySelectorAll(\'section\').forEach(s=>s.hidden=s.id!==\'m\'+this.value)">' +
       months.map(m => '<option>' + esc(m) + '</option>').join('') + '</select></p>' : '') + sections;
+}
+
+// /feed faylidagi foydalanuvchilar: qidiruv, qatorni bossangiz butun tarixi ochiladi.
+function usersBlock(book) {
+  const sheet = book.getSheetByName('Foydalanuvchilar');
+  const data = sheet && sheet.getLastRow() > 1 ? sheet.getDataRange().getDisplayValues().filter(r => r[0]) : [];
+  const excel = book.getUrl().replace(/\/edit.*$/, '') + '/export?format=xlsx';
+  const json = JSON.stringify(data.map(r => r.map(v => String(v).slice(-4000)))).replace(/</g, '\\u003c');
+  return '<h2>Foydalanuvchilar (' + Math.max(data.length - 1, 0) + ')</h2>' +
+    '<p><a href="' + esc(excel) + '" target="_blank">⬇ Excel yuklab olish</a></p>' +
+    '<input id="q" placeholder="Ism, username yoki ID" style="font:inherit;padding:8px;border:1px solid #E2E8F0;border-radius:8px;width:100%;box-sizing:border-box">' +
+    '<div class="box scroll" style="margin-top:8px"><table id="users"></table></div><div id="one" class="box" hidden style="margin-top:8px;font-size:12px;white-space:pre-wrap;word-break:break-word"></div>' +
+    '<script>(function(){var D=' + json + ',t=document.getElementById("users"),one=document.getElementById("one");' +
+    'if(D.length<2){t.textContent="Ma\'lumot hali kelmagan";return}var H=D[0];' +
+    'var show=["Ism","Username","Birinchi kirgan","Manba","Oxirgi faollik","Muvaffaqiyatli","To\'lagan, so\'m","Hamkorlikka yozilgan"].map(function(n){return H.indexOf(n)}).filter(function(i){return i>=0});' +
+    'function row(v,tag){var tr=document.createElement("tr");show.forEach(function(i){var c=document.createElement(tag);c.textContent=v[i];tr.appendChild(c)});return tr}' +
+    'function draw(q){t.textContent="";t.appendChild(row(H,"th"));D.slice(1).filter(function(r){return !q||r.slice(0,5).join(" ").toLowerCase().indexOf(q)>=0}).slice(0,200).forEach(function(r){' +
+    'var tr=row(r,"td");tr.style.cursor="pointer";tr.onclick=function(){one.hidden=false;one.textContent=H.map(function(h,i){return r[i]?h+": "+r[i]:""}).filter(Boolean).join("\\n");one.scrollIntoView()};t.appendChild(tr)})}' +
+    'document.getElementById("q").oninput=function(){draw(this.value.toLowerCase())};draw("")})();</scr' + 'ipt>';
 }

@@ -196,3 +196,17 @@ def test_feed_has_full_user_history():
     assert get("Hamkorlikka yozilgan").value
     assert get("Tugma bosgan").value == 1 and "q:g:study" in get("Harakatlar tarixi").value
     assert any(r[3] == tg for r in wb["Harakatlar"].iter_rows(min_row=2, values_only=True))
+
+
+def test_dashboard_user_table():
+    import asyncio
+    from backend import sheets
+    from backend.db import init_db
+
+    async def run():
+        await init_db()
+        return await sheets.user_table()
+
+    rows = asyncio.run(run())
+    assert "Telegram ID" in rows[0] and "Harakatlar tarixi" in rows[0]
+    assert all(len(r) == len(rows[0]) for r in rows)

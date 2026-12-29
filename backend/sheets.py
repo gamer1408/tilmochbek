@@ -136,6 +136,21 @@ async def build_stats() -> dict:
             "updated": (datetime.datetime.utcnow() + datetime.timedelta(hours=5)).strftime("%Y-%m-%d %H:%M")}
 
 
+async def user_table() -> list:
+    """/feed faylidagi «Foydalanuvchilar» varag'i: dashboard aynan shu jadvalni ko'rsatadi."""
+    from openpyxl import load_workbook
+    from backend import funnel
+
+    path, _ = await funnel.build_feed_xlsx()
+    try:
+        book = load_workbook(path, read_only=True)
+        rows = [["" if v is None else v for v in r] for r in book["Foydalanuvchilar"].iter_rows(values_only=True)]
+        book.close()
+        return rows
+    finally:
+        os.remove(path)
+
+
 STAT_KEYS = ["users", "active", "links", "videos", "failed", "limit", "payments", "revenue"]
 
 
@@ -156,7 +171,9 @@ async def flush_loop(interval_s: int = 15):
         await asyncio.to_thread(flush)
         if _url() and tick % 40 == 1:  # ishga tushgach va keyin har 10 daqiqada
             try:
-                await asyncio.to_thread(send_stats, await build_stats())
+                stats = await build_stats()
+                stats["users"] = await user_table()
+                await asyncio.to_thread(send_stats, stats)
             except Exception as e:
                 logger.warning(f"Hisobot tayyorlanmadi: {type(e).__name__}")
         tick += 1
