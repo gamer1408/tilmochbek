@@ -120,7 +120,8 @@ def tunnel_and_register():
             break
     if not url:
         print("Tunnel manzili olinmadi.")
-        return
+        proc.kill()
+        os._exit(1)  # relay_247.bat qayta ishga tushiradi
     print("Tunnel:", url)
 
     def drain():
@@ -140,6 +141,8 @@ def tunnel_and_register():
                 print("Server bilan aloqa uzildi:", e)
             ok_before = False
         time.sleep(45)
+    print("Tunnel yopildi.")
+    os._exit(1)
 
 
 def purge_old():

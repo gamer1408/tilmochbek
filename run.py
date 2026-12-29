@@ -26,8 +26,6 @@ def run_preflight_checks():
     TEMP_DIR.mkdir(parents=True, exist_ok=True)
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     init_db_sync()
-    from backend import warp
-    warp.start()
     logger.info("Storage directories & SQLite database schema initialized.")
 
 def main():

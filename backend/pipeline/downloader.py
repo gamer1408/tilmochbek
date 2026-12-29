@@ -158,9 +158,9 @@ RETRY_PAUSE_S = 2
 
 
 def _with_retries(fn, url: str, job_dir: Path):
-    """Ulanish uzilsa qayta urinadi: proxy + cookies, keyin cookies'siz, oxirida proxy'siz."""
+    """Avval to'g'ridan-to'g'ri, yiqilsa proxy orqali (YTDLP_PROXY berilgan bolsa): cookies bilan, keyin cookies'siz."""
     proxy = os.getenv('YTDLP_PROXY', '').strip() or YTDLP_PROXY
-    plans = [(proxy, True), (proxy, False), (proxy, False), ('', True)] if proxy else [('', True), ('', False)]
+    plans = [('', True), (proxy, True), (proxy, False), ('', False)] if proxy else [('', True), ('', False)]
     for n, (px, cookies) in enumerate(plans, 1):
         try:
             return fn(url, job_dir, proxy=px, cookies=cookies)
