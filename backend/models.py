@@ -21,6 +21,8 @@ class User(Base):
     plan = Column(String(16), default="free")
     plan_expires_at = Column(DateTime, nullable=True)
     bonus_videos = Column(Integer, default=0)
+    plan_period_start = Column(DateTime, nullable=True)  # videolar shu sanadan boshlab sanaladi
+    plan_videos = Column(Integer, nullable=True)         # shu davr uchun jami video (uzaytirsa qo'shiladi)
     referred_by = Column(Integer, nullable=True)
     discount_pct = Column(Integer, default=0)            # tarif tugashidan oldingi chegirma
     discount_until = Column(DateTime, nullable=True)

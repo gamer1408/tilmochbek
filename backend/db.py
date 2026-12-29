@@ -93,6 +93,8 @@ def run_sqlite_migrations():
                 ("plan", "ALTER TABLE users ADD COLUMN plan VARCHAR(16) DEFAULT 'free'"),
                 ("plan_expires_at", "ALTER TABLE users ADD COLUMN plan_expires_at DATETIME"),
                 ("bonus_videos", "ALTER TABLE users ADD COLUMN bonus_videos INTEGER DEFAULT 0"),
+                ("plan_period_start", "ALTER TABLE users ADD COLUMN plan_period_start DATETIME"),
+                ("plan_videos", "ALTER TABLE users ADD COLUMN plan_videos INTEGER"),
                 ("referred_by", "ALTER TABLE users ADD COLUMN referred_by INTEGER"),
                 ("discount_pct", "ALTER TABLE users ADD COLUMN discount_pct INTEGER DEFAULT 0"),
                 ("discount_until", "ALTER TABLE users ADD COLUMN discount_until DATETIME"),

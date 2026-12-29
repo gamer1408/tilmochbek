@@ -13,7 +13,8 @@ CACHE_DB_PATH = BASE_DIR / "storage" / "cache.db"
 
 def _get_cache_key(url: str, voice_gender: str) -> str:
     """Computes a normalized SHA-256 hash for a given URL and voice gender."""
-    canonical_url = url.strip().lower()
+    from backend.yt import canonical_url as _canon
+    canonical_url = _canon(url)
     raw_key = f"{canonical_url}::{voice_gender.strip().lower()}"
     return hashlib.sha256(raw_key.encode("utf-8")).hexdigest()
 
@@ -51,6 +52,12 @@ def get_cached_dub(url: str, voice_gender: str = "male") -> Optional[Dict[str, A
             cursor = conn.cursor()
             cursor.execute("SELECT * FROM dubbing_cache WHERE cache_key = ?", (key,))
             row = cursor.fetchone()
+            if not row:  # eski (kichik harfli) kalit: faqat havola aynan bir xil bo'lsa
+                legacy = hashlib.sha256(f"{url.strip().lower()}::{voice_gender.strip().lower()}".encode("utf-8")).hexdigest()
+                cursor.execute("SELECT * FROM dubbing_cache WHERE cache_key = ? AND url = ?", (legacy, url.strip()))
+                row = cursor.fetchone()
+                if row:
+                    key = legacy
             if row:
                 output_path = row["output_path"]
                 from backend import storage

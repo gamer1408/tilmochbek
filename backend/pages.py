@@ -129,7 +129,7 @@ def terms() -> HTMLResponse:
 <p>Tilmochbek xizmatidan (sayt va @{e(bot)} Telegram boti) foydalanish orqali siz quyidagi shartlarga rozilik bildirasiz.</p>
 <h2>1. Xizmat</h2><p>Tilmochbek foydalanuvchi yuborgan YouTube havolasi yoki video fayl asosida sun'iy intellekt yordamida o'zbekcha ovozli tarjima va subtitr tayyorlaydi. Tarjima avtomatik bajariladi, shu sabab ayrim noaniqliklar bo'lishi mumkin.</p>
 <h2>2. Hisob</h2><p>Kirish Telegram orqali amalga oshiriladi. Sayt va bot uchun bitta umumiy hisob va limit ishlatiladi.</p>
-<h2>3. Tariflar va to'lov</h2><ol><li>Pullik tariflar (Haftalik, Oylik, VIP) Click yoki Telegram bot orqali to'lanadi.</li><li>Tarif to'lov tasdiqlangach yoqiladi va belgilangan muddat davomida amal qiladi.</li><li>Ishlatilmay qolgan videolar keyingi davrga o'tmaydi. Bonus videolar alohida hisoblanadi.</li><li>Texnik xato tufayli tayyorlanmagan video limitingizdan ayirilmaydi.</li></ol>
+<h2>3. Tariflar va to'lov</h2><ol><li>Pullik tariflar (Haftalik, Oylik, VIP) Click yoki Telegram bot orqali to'lanadi.</li><li>Tarif to'lov tasdiqlangach yoqiladi va belgilangan muddat davomida amal qiladi.</li><li>Tarif muddati tugamasdan uzaytirilsa yoki boshqa pullik tarifga o'tilsa, qolgan videolar qo'shiladi. Muddat tugasa, ishlatilmagan videolar o'tmaydi. Bonus videolar alohida hisoblanadi.</li><li>Texnik xato tufayli tayyorlanmagan video limitingizdan ayirilmaydi.</li></ol>
 <h2>4. Foydalanish</h2><p>Xizmat shaxsiy ta'lim va tanishish maqsadida ishlatiladi. Tayyor videolarni boshqa maqsadlarda tarqatish uchun javobgarlik foydalanuvchining zimmasida.</p>
 <h2>5. Aloqa</h2><p>Savol va murojaatlar uchun: <a href="https://t.me/{e(bot)}" target="_blank" rel="noopener">@{e(bot)}</a>.</p></div>'''
     return render("Foydalanish shartlari | Tilmochbek", main, robots="index,follow")
@@ -137,7 +137,7 @@ def terms() -> HTMLResponse:
 
 def privacy() -> HTMLResponse:
     main = '''<div class="page doc"><p class="kicker">Hujjat</p><h1>Maxfiylik siyosati</h1>
-<h2>Qanday ma'lumot saqlanadi</h2><ul><li>Telegram ID, ism va username: hisobingizni aniqlash uchun.</li><li>Siz yuborgan video havolalari va tayyor natijalar: «Videolarim» bo'limi uchun.</li><li>To'lovlar tarixi: tarifni yoqish va hisob-kitob uchun.</li></ul>
+<h2>Qanday ma'lumot saqlanadi</h2><ul><li>Telegram ID, ism va username: hisobingizni aniqlash uchun.</li><li>Siz yuborgan video havolalari va tayyor natijalar: «Videolarim» bo'limi uchun.</li><li>To'lovlar tarixi: tarifni yoqish va hisob-kitob uchun.</li><li>Botdagi harakatlaringiz (yuborilgan xabar va bosilgan tugmalar): xizmatni yaxshilash uchun, yopiq Google jadvalida.</li></ul>
 <h2>Qanday ma'lumot saqlanmaydi</h2><ul><li>Parol: kirish faqat Telegram tasdig'i orqali, parol so'ralmaydi.</li><li>Bank karta ma'lumotlari: to'lovlar Click tizimi tomonida qayta ishlanadi.</li></ul>
 <h2>Kim ko'radi</h2><p>Tayyor videolaringiz faqat sizning «Videolarim» bo'limingizda ko'rinadi. Ko'rish havolasini o'zingiz ulashsangiz, uni ochgan odam videoni ko'radi.</p>
 <h2>O'chirish</h2><p>Hisobingiz va ma'lumotlaringizni o'chirish uchun Telegram bot orqali murojaat qiling.</p></div>'''

@@ -19,13 +19,13 @@ from backend.config import (
     PAYMENT_INFO, SUPPORT_CONTACT, FILE_TTL_HOURS,
 )
 from backend.models import User, Recommendation, UserRecommendation, PartnerWaitlist
-from backend import storage
+from backend import storage, sheets, tg_store, yt, big_upload
 from backend.db import get_db_context
 from backend.service import execute_dubbing, friendly_error
 from backend.billing import click_enabled, create_click_payment
 from backend.pipeline.quota import (
-    PLANS, QuotaError, get_usage, ensure_can_start, check_duration_quota, activate_plan, grant_referral_bonus, REFERRAL_BONUS_VIDEOS,
-    INVITED_BONUS_VIDEOS, REFERRAL_PAID_BONUS_DAYS, RENEW_DISCOUNT_PCT, price_for, discount_active,
+    PLANS, QuotaError, deduct_job_credits, get_usage, ensure_can_start, check_duration_quota, activate_plan, grant_referral_bonus, REFERRAL_BONUS_VIDEOS,
+    INVITED_BONUS_VIDEOS, REFERRAL_PAID_VIDEOS, effective_plan_key, RENEW_DISCOUNT_PCT, price_for, discount_active,
 )
 
 logger = logging.getLogger("Tilmochbek-TelegramBot")
@@ -191,8 +191,7 @@ async def notify_referral_reward(inviter: User, friend: User):
         await bot.send_message(
             inviter.telegram_id,
             f"🎉 <b>Bonus!</b> Siz taklif qilgan do'stingiz ({fname}) tarif sotib oldi.\n"
-            f"💎 Sizga <b>{REFERRAL_PAID_BONUS_DAYS} kun bepul</b> qo'shildi: <b>{PLANS[inviter.plan]['name']}</b> tarifi "
-            f"{inviter.plan_expires_at:%Y-%m-%d} gacha.\n\nYana do'st taklif qilish: /taklif",
+            f"💎 Sizga <b>+{REFERRAL_PAID_VIDEOS.get(effective_plan_key(friend), 0)} video</b> qo'shildi.\n\nYana do'st taklif qilish: /taklif",
             parse_mode=ParseMode.HTML, reply_markup=main_keyboard())
     except Exception as e:
         logger.warning(f"Referral reward message failed: {e}")
@@ -652,9 +651,9 @@ async def handle_referral_command(message: types.Message):
     await message.answer(
         "🎁 <b>Do'stlaringizni taklif qiling va bonus oling</b>\n\n"
         f"👤 Do'stingiz havolangiz orqali kirsa: sizga <b>+{REFERRAL_BONUS_VIDEOS} video</b>, unga ham <b>+{INVITED_BONUS_VIDEOS} video</b> sovg'a\n"
-        f"💎 Do'stingiz birinchi marta tarif sotib olsa: sizga <b>{REFERRAL_PAID_BONUS_DAYS} kun bepul</b> "
-        "(bepul foydalanuvchiga «Haftalik» tarif yoqiladi, pullik tarifingiz bo'lsa, unga +7 kun qo'shiladi)\n"
-        "🔁 Har bir to'lovchi do'st uchun yana bir hafta. Cheklov yo'q!\n\n"
+        "💎 Do'stingiz birinchi marta tarif sotib olsa, sizga bonus video:\n"
+        f"Haftalik <b>+{REFERRAL_PAID_VIDEOS['weekly']}</b> · Oylik <b>+{REFERRAL_PAID_VIDEOS['monthly']}</b> · VIP <b>+{REFERRAL_PAID_VIDEOS['vip']}</b>\n"
+        "🔁 Har bir to'lovchi do'st uchun. Bonus videolar muddatsiz!\n\n"
         f"🔗 Sizning havolangiz:\n{link}",
         parse_mode=ParseMode.HTML, reply_markup=back_kb("home", "🏠 Bosh menyu"),
     )
@@ -689,6 +688,10 @@ async def handle_activate_command(message: types.Message):
 
 # ---------- dubbing flow ----------
 
+async def handle_unsupported_link(message: types.Message):
+    await message.reply(UNSUPPORTED_TEXT)
+
+
 async def handle_youtube_message(message: types.Message):
     match = YOUTUBE_URL_REGEX.search(message.text or "")
     if not match:
@@ -705,11 +708,9 @@ async def _offer_voice(message: types.Message, user: User, url: str, source: str
         async with get_db_context() as db:
             await ensure_can_start(db, user, 1 if message.from_user.id in _busy_users else 0)
     except QuotaError as e:
-        # limit tugagan bo'lsa ham, avval tayyorlangan videoni berish mumkin (limitdan ayirilmaydi)
-        if not await _cache_possible(url):
-            await funnel.update_link(link_id, "limit", error=str(e))
-            await message.answer(f"⚠️ {esc(str(e))}\n\n{plans_text()}", parse_mode=ParseMode.HTML, reply_markup=plans_keyboard())
-            return
+        await funnel.update_link(link_id, "limit", error=str(e))
+        await message.answer(f"⚠️ {esc(str(e))}\n\n{plans_text()}", parse_mode=ParseMode.HTML, reply_markup=plans_keyboard())
+        return
     if message.from_user.id in _busy_users:
         await funnel.update_link(link_id, "busy")
         await message.answer("⏳ Avvalgi videongiz hali tayyorlanmoqda. Tugagach yangisini yuboring.")
@@ -743,12 +744,12 @@ async def handle_voice_choice(query: types.CallbackQuery):
         return
     await query.answer()
     user = await get_or_create_telegram_user(query.from_user)
-    if await _deliver_cached(query.message, user, entry[0], gender):
-        await funnel.update_link(link_id, "cached")
-        return
     try:
         async with get_db_context() as db:
             await ensure_can_start(db, user)
+        if await _deliver_cached(query.message, user, entry[0], gender):
+            await funnel.update_link(link_id, "cached")
+            return
     except QuotaError as e:
         await funnel.update_link(link_id, "limit", error=str(e))
         await query.message.answer(f"⚠️ {esc(str(e))}\n\n{plans_text()}", parse_mode=ParseMode.HTML, reply_markup=plans_keyboard())
@@ -819,22 +820,37 @@ async def process_job(chat_id: int, status_msg: types.Message, source: str, is_y
         title = result["title"]
         caption = f"✅ <b>{esc(title[:200])}</b>\n⏱ {result['duration'] / 60:.1f} daqiqa · 🎙 Tilmochbek"
         link = f"{PUBLIC_BASE_URL}/d/{job_id}" if is_public_url(PUBLIC_BASE_URL) else None
-        kb = InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text=_link_btn_text(), url=link)],
-            [InlineKeyboardButton(text="📄 Subtitr (.srt)", url=f"{link}/srt"),
-             InlineKeyboardButton(text="📂 Videolarim", callback_data="history")]]) if link else None
+        kb = _result_kb(job_id)
         # Katta videoni qayta siqish (Railway'da sekin va sifatni buzadi) o'rniga yuklab olish havolasi beramiz.
         if out_path.stat().st_size > TG_UPLOAD_LIMIT and os.getenv("TG_SHRINK", "0") == "1":
             await safe_edit(status_msg, "🗜 Video Telegram uchun siqilmoqda...")
             small = await asyncio.to_thread(_shrink_for_telegram, out_path, float(result.get("duration") or 0))
             if small:
                 out_path = small
-        if out_path.stat().st_size <= TG_UPLOAD_LIMIT:
+        big_sent = False
+        if big_upload.enabled() and TG_UPLOAD_LIMIT < out_path.stat().st_size <= big_upload.LIMIT:
+            await safe_edit(status_msg, "🚀 Dublyaj tayyor! Video yuborilmoqda...")
+            try:
+                mid = await big_upload.send(status_msg.bot, chat_id, out_path, float(result.get("duration") or 0), kb)
+                big_sent = True
+            except Exception as e:
+                logger.warning(f"katta video yuborilmadi: {e}")
+        if big_sent:
+            await status_msg.delete()
+            if is_youtube:
+                copy = await big_upload.bot_copy(status_msg.bot, chat_id, mid, tg_store.chat_id())
+                await tg_store.save_dub(status_msg.bot, user, source, voice_gender,
+                                        title, float(result.get("duration") or 0), copy)
+            await _send_counted_note(status_msg.bot, chat_id, user)
+        elif out_path.stat().st_size <= TG_UPLOAD_LIMIT:
             await safe_edit(status_msg, "🚀 Dublyaj tayyor! Video yuborilmoqda...")
             sent = await status_msg.bot.send_video(chat_id=chat_id, video=FSInputFile(str(out_path), filename="tilmochbek.mp4"),
-                                                   caption=caption, parse_mode=ParseMode.HTML, supports_streaming=True,
-                                                   reply_markup=kb)
+                                                   supports_streaming=True, reply_markup=kb)
             await status_msg.delete()
+            if is_youtube:
+                await tg_store.save_dub(status_msg.bot, user, source, voice_gender,
+                                        title, float(result.get("duration") or 0), sent)
+            await _send_counted_note(status_msg.bot, chat_id, user)
         elif link:
             await safe_edit(status_msg,
                             f"{caption}\n\n▶️ Video katta (Telegram 50 MB dan oshiq fayl yubormaydi), shu sababli havola orqali ko'rasiz va xohlasangiz yuklab olasiz. "
@@ -862,48 +878,93 @@ def _link_note() -> str:
     return "Havola doimiy ishlaydi." if storage.enabled() else f"Havola {int(FILE_TTL_HOURS)} soat amal qiladi."
 
 
-async def _cache_possible(url: str) -> bool:
-    from backend.pipeline.cache_manager import get_cached_dub
+# Tayyor video ham yangi video kabi bir xil ko'rinishda beriladi (jami ~7 soniya)
+_READY_STEPS = ("🎬 [1/5] Video va audio oqimlari tayyorlanmoqda...",
+                "🎙️ [2/5] Nutq matnga aylantirilmoqda (Whisper)...",
+                "🌐 [3/5] O'zbek tiliga tabiiy tarjima qilinmoqda...",
+                "🗣️ [4/5] O'zbekcha neyron ovoz sintezlanmoqda...",
+                "🎞️ [5/5] Audio va video birlashtirilmoqda...")
+READY_STEP_SECONDS = 1.4
+UNSUPPORTED_TEXT = "⚠️ Playlist va jonli efirlarni qabul qilmaymiz. Bitta video havolasini yuboring."
+
+
+def _result_kb(job_id: str) -> Optional[InlineKeyboardMarkup]:
+    if not is_public_url(PUBLIC_BASE_URL):
+        return None
+    link = f"{PUBLIC_BASE_URL}/d/{job_id}"
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text=_link_btn_text(), url=link)],
+        [InlineKeyboardButton(text="📄 Subtitr (.srt)", url=f"{link}/srt"),
+         InlineKeyboardButton(text="📂 Videolarim", callback_data="history")]])
+
+
+async def _send_counted_note(bot_: Bot, chat_id: int, user: User) -> None:
     try:
-        for gender in ("male", "female"):
-            if await asyncio.to_thread(get_cached_dub, url, gender):
-                return True
+        async with get_db_context() as db:
+            usage = await get_usage(db, await db.get(User, user.id))
+        await bot_.send_message(chat_id, f"✅ Limitingizdan 1 ta video ayirildi. Qoldi: {usage['videos_remaining']} ta.")
     except Exception as e:
-        logger.warning(f"cache check failed: {e}")
-    return False
+        logger.warning(f"note failed: {e}")
 
 
 async def _deliver_cached(msg: types.Message, user: User, url: str, gender: str) -> bool:
-    """Shu video shu ovozda avval dublyaj qilingan va hali turgan bo'lsa, qayta ishlamasdan havola beradi.
-    Tarjima limitidan ayirilmaydi. True = javob berildi."""
+    """Shu video shu ovozda avval dublyaj qilingan bo'lsa, qayta ishlamasdan izohsiz yuboradi.
+    Tarjima limitidan yangi video kabi ayiriladi. True = javob berildi."""
     import json
     from backend.models import DubJob
     from backend.pipeline.cache_manager import get_cached_dub
-    if not is_public_url(PUBLIC_BASE_URL):
-        return False
     try:
-        cached = await asyncio.to_thread(get_cached_dub, url, gender)
-        if not cached:
+        cached = await asyncio.to_thread(get_cached_dub, url, gender) or {}
+        item = await tg_store.find(url, gender)
+        path = cached.get("output_path")
+        local = Path(path) if path and not storage.is_remote(path) else None
+        upload = bool(local and local.exists() and local.stat().st_size <= TG_UPLOAD_LIMIT)
+        big = bool(local and local.exists() and big_upload.enabled()
+                   and TG_UPLOAD_LIMIT < local.stat().st_size <= big_upload.LIMIT)
+        if not item and not upload and not big and not (cached and is_public_url(PUBLIC_BASE_URL)):
             return False
+        duration = float((item.duration if item else 0) or cached.get("duration") or 0)
+        title = (item.title if item else None) or cached.get("title") or "Video"
         try:
-            check_duration_quota(user, float(cached.get("duration") or 0))
+            check_duration_quota(user, duration)
         except QuotaError:
             return False                      # tarif uzunlik chegarasi: oddiy yo'l xabar beradi
-        job_id = uuid.uuid4().hex
-        title = cached.get("title") or "Video"
-        async with get_db_context() as db:
-            db.add(DubJob(
-                id=job_id, user_id=user.id, youtube_url=url[:1000], video_title=title[:500],
-                video_duration=float(cached.get("duration") or 0), voice_gender=gender, status="completed", progress=100,
-                step="Completed", video_url=cached.get("video_url"), output_path=cached.get("output_path"),
-                thumbnail=cached.get("thumbnail"), segments_json=json.dumps(cached.get("segments", []), ensure_ascii=False)))
-            await db.commit()
-        kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=_link_btn_text(), url=f"{PUBLIC_BASE_URL}/d/{job_id}")],
-                                                   [InlineKeyboardButton(text="📄 Subtitr (.srt)", url=f"{PUBLIC_BASE_URL}/d/{job_id}/srt"),
-                                                    InlineKeyboardButton(text="📂 Videolarim", callback_data="history")]])
-        await safe_edit(msg, f"✅ <b>{esc(title[:200])}</b>\n⏱ {float(cached.get('duration') or 0) / 60:.1f} daqiqa · 🎙 Tilmochbek\n\n"
-                             f"Bu video avval tayyorlangan edi, shuning uchun darrov tayyor va limitingizdan ayirilmadi.\n{_link_note()}",
-                        parse_mode=ParseMode.HTML, reply_markup=kb)
+
+        _busy_users.add(msg.chat.id)          # kutish paytida ikkinchi so'rov limitni chetlab o'tmasin
+        try:
+            for text in _READY_STEPS:
+                await safe_edit(msg, text)
+                await asyncio.sleep(READY_STEP_SECONDS)
+            job_id = uuid.uuid4().hex
+            kb = _result_kb(job_id) if path else None
+            if item:
+                await tg_store.send(msg.bot, msg.chat.id, item.tg_file_id, reply_markup=kb)
+                await msg.delete()
+            elif upload:
+                sent = await msg.bot.send_video(chat_id=msg.chat.id, video=FSInputFile(str(local), filename="tilmochbek.mp4"),
+                                                supports_streaming=True, reply_markup=kb)
+                await msg.delete()
+                await tg_store.save_dub(msg.bot, user, url, gender, title, duration, sent)
+            elif big:
+                mid = await big_upload.send(msg.bot, msg.chat.id, local, duration, kb)
+                await msg.delete()
+                copy = await big_upload.bot_copy(msg.bot, msg.chat.id, mid, tg_store.chat_id())
+                await tg_store.save_dub(msg.bot, user, url, gender, title, duration, copy)
+            else:                             # 50 MB dan katta: havola orqali
+                await safe_edit(msg, f"✅ <b>{esc(title[:200])}</b>\n\n{_link_note()}", parse_mode=ParseMode.HTML, reply_markup=kb)
+            async with get_db_context() as db:
+                await deduct_job_credits(db, user.id, duration)
+                db.add(DubJob(
+                    id=job_id, user_id=user.id, youtube_url=url[:1000], video_title=title[:500],
+                    video_duration=duration, voice_gender=gender, status="completed", progress=100, step="Completed",
+                    video_url=cached.get("video_url"), output_path=path, thumbnail=cached.get("thumbnail"),
+                    segments_json=json.dumps(cached.get("segments", []), ensure_ascii=False)))
+                await db.commit()
+        finally:
+            _busy_users.discard(msg.chat.id)
+        sheets.log("video_berildi", user.telegram_id, user.full_name,
+                   f"{tg_store.code(item.id) if item else ''} {url} {gender}")
+        await _send_counted_note(msg.bot, msg.chat.id, user)
         from backend import funnel
         _spawn(funnel.maybe_invite_quiz(msg.chat.id, user.id))
         return True
@@ -996,7 +1057,11 @@ async def _history_view(user: User):
     ttl = FILE_TTL_HOURS * 3600
     now = time.time()
     live, expired = [], []
+    in_chat = []
     for j in rows:
+        if not j.output_path:
+            in_chat.append(j)
+            continue
         if storage.is_remote(j.output_path):
             live.append((j, None))                       # omborda: abadiy
             continue
@@ -1018,6 +1083,8 @@ async def _history_view(user: User):
             h, m = int(left // 3600), int(left % 3600 // 60)
             lines.append(f"• {esc(j.video_title[:60])} — <i>{h} soat {m} daq qoldi</i>")
         buttons.append([InlineKeyboardButton(text=f"▶️ {j.video_title[:36]}", url=f"{PUBLIC_BASE_URL}/d/{j.id}")])
+    for j in in_chat[:4]:
+        lines.append(f"• {esc(j.video_title[:60])} — shu chatda yuborilgan")
     for j in expired[:4]:
         lines.append(f"⌛ {esc(j.video_title[:60])} — muddati tugagan")
     if expired:
@@ -1100,6 +1167,9 @@ async def handle_xarajat_command(message: types.Message):
 
 
 def setup_handlers(d: Dispatcher):
+    d.message.outer_middleware(sheets.middleware)
+    d.callback_query.outer_middleware(sheets.middleware)
+    tg_store.register(d)  # eng birinchi: ombor guruhidagi video dublyajga ketmasin
     d.message.register(handle_start_command, CommandStart())
     d.message.register(handle_plans_command, Command("tarif", "tariflar", "plans"))
     d.message.register(handle_profile_command, Command("profil", "profile"))
@@ -1127,6 +1197,7 @@ def setup_handlers(d: Dispatcher):
     d.callback_query.register(handle_plans_callback, F.data == "show_plans")
     d.callback_query.register(handle_buy_callback, F.data.startswith("buy:"))
     d.callback_query.register(handle_voice_choice, F.data.startswith("v:"))
+    d.message.register(handle_unsupported_link, F.text.func(yt.unsupported))
     d.message.register(handle_youtube_message, F.text.regexp(YOUTUBE_URL_REGEX))
     d.message.register(handle_video_message, F.video | (F.document & F.document.mime_type.startswith("video/")))
 
@@ -1148,7 +1219,7 @@ async def start_telegram_bot():
                 types.BotCommand(command="profil", description="Mening hisobim"),
                 types.BotCommand(command="top", description="TOP-10: eng ko'p ochilgan darslar o'zbekcha"),
                 types.BotCommand(command="tavsiya", description="Tavsiyalar: siz ochgan videolar"),
-                types.BotCommand(command="taklif", description="Do'st taklif qilish: bonus video va bepul hafta"),
+                types.BotCommand(command="taklif", description="Do'st taklif qilish: bonus videolar"),
                 types.BotCommand(command="yordam", description="Qo'llanma"),
             ])
         except Exception as e:
@@ -1156,6 +1227,7 @@ async def start_telegram_bot():
         logger.info(f"Starting Telegram bot polling (@{TELEGRAM_BOT_USERNAME})...")
         bot_task = asyncio.create_task(dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types()))
         asyncio.create_task(renew_offer_loop())
+        asyncio.create_task(sheets.flush_loop())
         from backend import funnel
         asyncio.create_task(funnel.followup_loop())
     except Exception as e:

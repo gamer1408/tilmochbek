@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Dict, Any, Optional
 import yt_dlp
 from backend.config import FFMPEG_PATH, YTDLP_COOKIES_FILE
+from backend.yt import canonical_url
 import os as _os
 YTDLP_PROXY = _os.getenv('YTDLP_PROXY', '').strip()
 
@@ -12,6 +13,12 @@ logger = logging.getLogger(__name__)
 
 def _get_ffmpeg_dir() -> Optional[str]:
     return str(Path(FFMPEG_PATH).parent) if os.path.isabs(FFMPEG_PATH) else None
+
+def _skip_live(info, *, incomplete=False):
+    if info.get('is_live') or info.get('live_status') == 'is_upcoming':
+        return "live stream"
+    return None
+
 
 def _direct_download_youtube_audio(url: str, job_dir: Path) -> Dict[str, Any]:
     """
@@ -26,6 +33,8 @@ def _direct_download_youtube_audio(url: str, job_dir: Path) -> Dict[str, Any]:
 
     ydl_opts = {
         'format': 'bestaudio[ext=m4a]/bestaudio/best/worst',
+        'noplaylist': True,
+        'match_filter': _skip_live,
         'outtmpl': str(job_dir / 'raw_audio.%(ext)s'),
         'overwrites': True,
         'quiet': True,
@@ -48,6 +57,8 @@ def _direct_download_youtube_audio(url: str, job_dir: Path) -> Dict[str, Any]:
         title = info.get('title', 'YouTube Video')
         duration = float(info.get('duration') or 0.0)
         thumbnail = info.get('thumbnail', '')
+        if _skip_live(info):
+            raise RuntimeError("live stream")
 
     raw_candidates = list(job_dir.glob("raw_audio.*"))
     if not raw_candidates:
@@ -92,6 +103,8 @@ def _direct_download_youtube_video_stream(url: str, job_dir: Path) -> str:
     ffmpeg_dir = _get_ffmpeg_dir()
 
     ydl_opts = {
+        'noplaylist': True,
+        'match_filter': _skip_live,
         'format': 'bestvideo[ext=mp4][height<=720]+bestaudio[ext=m4a]/bestvideo[ext=mp4]/best[height<=720]/best[ext=mp4]/best',
         'outtmpl': str(job_dir / 'video_raw.%(ext)s'),
         'overwrites': True,
@@ -138,6 +151,7 @@ def _direct_download_youtube_video_stream(url: str, job_dir: Path) -> str:
 def download_youtube_audio(url: str, job_dir: Path) -> Dict[str, Any]:
     """Avval uy kompyuteridagi relay (agar ulangan bo'lsa), bo'lmasa to'g'ridan-to'g'ri yuklash."""
     from backend import relay
+    url = canonical_url(url)
     if relay.relay_available():
         try:
             return relay.fetch_audio(url, job_dir)
@@ -148,6 +162,7 @@ def download_youtube_audio(url: str, job_dir: Path) -> Dict[str, Any]:
 
 def download_youtube_video_stream(url: str, job_dir: Path) -> str:
     from backend import relay
+    url = canonical_url(url)
     if relay.relay_available():
         try:
             return relay.fetch_video(url, job_dir)

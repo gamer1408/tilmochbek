@@ -31,7 +31,7 @@ from backend.auth import (
     generate_telegram_link_code,
 )
 from backend.pipeline.quota import (
-    PLANS, QuotaError, public_plans, get_usage, ensure_can_start, check_duration_quota, activate_plan,
+    PLANS, QuotaError, deduct_job_credits, public_plans, get_usage, ensure_can_start, check_duration_quota, activate_plan,
 )
 from backend.pipeline.cache_manager import get_cached_dub
 from backend.service import execute_dubbing, friendly_error
@@ -43,6 +43,8 @@ from backend.telegram_bot import start_telegram_bot, stop_telegram_bot
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 logger = logging.getLogger("Tilmochbek-Backend")
+
+from backend import yt
 
 YOUTUBE_RE = re.compile(
     r"^https?://(?:www\.|m\.)?(?:youtube\.com/(?:watch\?(?:.*&)?v=|shorts/|live/)|youtu\.be/)[\w\-]{6,}", re.IGNORECASE
@@ -329,6 +331,8 @@ async def start_dubbing(
     url = req.url.strip()
     if not url:
         raise HTTPException(status_code=400, detail="YouTube havolasini kiriting.")
+    if yt.unsupported(url):
+        raise HTTPException(status_code=400, detail="Playlist va jonli efirlarni qabul qilmaymiz. Bitta video havolasini yuboring.")
     if not YOUTUBE_RE.match(url):
         raise HTTPException(status_code=400, detail="Faqat YouTube havolalari qabul qilinadi (youtube.com yoki youtu.be).")
     voice_gender = req.voice_gender.lower().strip()
@@ -361,6 +365,7 @@ async def start_dubbing(
             "thumbnail": cached.get("thumbnail", ""), "video_url": cached_url, "segments": segments,
             "cached": True, "message": "Natija tayyor (avval dublyaj qilingan)!", "_ts": time.time(),
         }
+        await deduct_job_credits(db, user_id, cached.get("duration", 0))
         db.add(DubJob(
             id=job_id, user_id=user_id, youtube_url=url, video_title=cached.get("title", "YouTube Video"),
             video_duration=cached.get("duration", 0), voice_gender=voice_gender, status="completed", progress=100,

@@ -13,6 +13,7 @@ from aiogram.enums import ParseMode
 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton, FSInputFile
 from sqlalchemy import select, func
 
+from backend import sheets
 from backend.config import TEMP_DIR, ADMIN_TELEGRAM_IDS
 from backend.db import get_db_context
 from backend.models import User, DubJob, Payment, Recommendation, UserRecommendation, LinkEvent
@@ -431,6 +432,7 @@ async def log_link(user: Optional[User], url: str, source: str, status: str = "r
                            job_id=job_id, error=(error or "")[:500] or None)
             db.add(ev)
             await db.commit()
+            sheets.log(f"havola:{status}", ev.telegram_id, getattr(user, "full_name", ""), f"{source} {url}")
             return ev.id
     except Exception as e:
         logger.warning(f"log_link failed: {e}")
@@ -454,6 +456,8 @@ async def update_link(link_id: Optional[int], status: Optional[str] = None, job_
                 ev.error = error[:500]
             ev.updated_at = utcnow()
             await db.commit()
+            if status:
+                sheets.log(f"natija:{status}", ev.telegram_id, "", f"{ev.url} {error or ''}")
     except Exception as e:
         logger.warning(f"update_link failed: {e}")
 

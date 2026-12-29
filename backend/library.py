@@ -9,6 +9,7 @@ from sqlalchemy import select, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.models import User, LibraryItem, LibraryRequest, LIBRARY_PUBLIC_LICENSES
+from backend import yt
 from backend.pipeline.quota import effective_plan_key, window_start
 
 logger = logging.getLogger("Tilmochbek-Library")
@@ -22,6 +23,9 @@ _YT_ID = re.compile(r"(?:v=|youtu\.be/|shorts/|live/)([\w\-]{6,})")
 
 
 def video_key(url: str) -> str:
+    vid = yt.video_id(url)
+    if vid:
+        return vid
     m = _YT_ID.search(url or "")
     if m:
         return m.group(1)
