@@ -22,6 +22,7 @@ from backend.models import User, Recommendation, UserRecommendation, PartnerWait
 from backend import storage, sheets, tg_store, yt, big_upload
 from backend.db import get_db_context
 from backend.service import execute_dubbing, friendly_error
+from backend.pipeline.downloader import get_youtube_duration
 from backend.billing import click_enabled, create_click_payment
 from backend.pipeline.quota import (
     PLANS, QuotaError, deduct_job_credits, get_usage, ensure_can_start, check_duration_quota, activate_plan, grant_referral_bonus, REFERRAL_BONUS_VIDEOS,
@@ -720,6 +721,17 @@ async def _offer_voice(message: types.Message, user: User, url: str, source: str
     for k in [k for k, v in _pending.items() if now - v[2] > PENDING_TTL]:
         _pending.pop(k, None)
         _pending_link.pop(k, None)
+    # filtr: video tarifdagi uzunlik limitiga sig'sagina davom etamiz
+    try:
+        seconds = await asyncio.wait_for(asyncio.to_thread(get_youtube_duration, url), 25)
+        check_duration_quota(user, seconds)
+    except QuotaError as e:
+        await funnel.update_link(link_id, "limit", error=str(e))
+        await message.answer(f"⚠️ {esc(str(e))}\n\n{plans_text()}", parse_mode=ParseMode.HTML, reply_markup=plans_keyboard())
+        return
+    except asyncio.TimeoutError:
+        pass  # aniqlanmadi: yuklashdan keyingi tekshiruv baribir ishlaydi
+
     token = uuid.uuid4().hex[:10]
     _pending[token] = (url, message.from_user.id, now)
     _pending_link[token] = link_id

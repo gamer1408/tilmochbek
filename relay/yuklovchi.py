@@ -103,6 +103,15 @@ def video(url: str, x_key: str = Header(default="")):
         return FileResponse(str(out), media_type="video/mp4", background=cleanup(d))
 
 
+@app.get("/info")
+def info_only(url: str, x_key: str = Header(default="")):
+    check(x_key)
+    with yt_dlp.YoutubeDL({"quiet": True, "no_warnings": True, "noplaylist": True, "socket_timeout": 10,
+                           "js_runtimes": {"deno": {}, "node": {}}, "remote_components": ["ejs:github"]}) as y:
+        info = y.extract_info(url, download=False, process=False) or {}
+    return {"duration": info.get("duration") or 0}
+
+
 @app.get("/ping")
 def ping():
     return {"ok": True}

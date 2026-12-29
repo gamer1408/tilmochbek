@@ -174,6 +174,39 @@ def _with_retries(fn, url: str, job_dir: Path):
             time.sleep(RETRY_PAUSE_S)
 
 
+_durations: Dict[str, float] = {}
+
+
+def get_youtube_duration(url: str) -> float:
+    """Videoni yuklamasdan davomiyligini (soniya) aniqlaydi. Aniqlab bo'lmasa 0: keyingi tekshiruv ushlaydi."""
+    from backend import relay
+    url = canonical_url(url)
+    if url in _durations:
+        return _durations[url]
+    seconds = 0.0
+    try:
+        if relay.relay_available():
+            seconds = relay.fetch_duration(url)
+    except Exception as e:
+        logger.info(f"Relay davomiylikni bermadi: {type(e).__name__}")
+    if not seconds:
+        opts = {'quiet': True, 'no_warnings': True, 'noplaylist': True, 'skip_download': True, 'nocheckcertificate': True,
+                'socket_timeout': 10, 'retries': 1, 'extractor_retries': 1,
+                'js_runtimes': {'deno': {}}, 'remote_components': ['ejs:github']}
+        if YTDLP_COOKIES_FILE and os.path.exists(YTDLP_COOKIES_FILE):
+            opts['cookiefile'] = YTDLP_COOKIES_FILE
+        try:
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                seconds = float((ydl.extract_info(url, download=False, process=False) or {}).get('duration') or 0)
+        except Exception as e:
+            logger.info(f"Davomiylik aniqlanmadi: {str(e)[:150]}")
+    if seconds:
+        if len(_durations) > 2000:
+            _durations.clear()
+        _durations[url] = seconds
+    return seconds
+
+
 def download_youtube_audio(url: str, job_dir: Path) -> Dict[str, Any]:
     """Avval uy kompyuteridagi relay (agar ulangan bo'lsa), bo'lmasa to'g'ridan-to'g'ri yuklash."""
     from backend import relay

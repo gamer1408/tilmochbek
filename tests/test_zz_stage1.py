@@ -210,3 +210,24 @@ def test_dashboard_user_table():
     rows = asyncio.run(run())
     assert "Telegram ID" in rows[0] and "Harakatlar tarixi" in rows[0]
     assert all(len(r) == len(rows[0]) for r in rows)
+
+
+def test_length_limit_checked_before_download(monkeypatch):
+    import asyncio
+    import pytest
+    import backend.service as svc
+    from backend.models import User
+    from backend.pipeline.quota import QuotaError
+
+    started = []
+    monkeypatch.setattr(svc, "get_youtube_duration", lambda u: 31 * 60)
+    monkeypatch.setattr(svc, "download_youtube_audio", lambda *a: started.append("audio"))
+    monkeypatch.setattr(svc, "download_youtube_video_stream", lambda *a: started.append("video"))
+
+    async def prog(*a):
+        pass
+
+    with pytest.raises(QuotaError):
+        asyncio.run(svc.execute_dubbing(job_id="limit-job", source="https://youtu.be/CCCCCCCCCCC", is_youtube=True,
+                                        voice_gender="male", user=User(id=None, plan="free"), progress=prog))
+    assert started == []

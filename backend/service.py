@@ -16,7 +16,7 @@ from backend.runtime import pipeline_semaphore
 from backend import storage
 from backend.pipeline.quota import QuotaError, check_duration_quota, deduct_job_credits
 from backend.pipeline.cache_manager import save_cached_dub
-from backend.pipeline.downloader import download_youtube_audio, download_youtube_video_stream
+from backend.pipeline.downloader import download_youtube_audio, download_youtube_video_stream, get_youtube_duration
 from backend.pipeline.transcriber import transcribe_audio, get_audio_duration
 from backend.pipeline.translator import translate_segments
 from backend.pipeline.synthesizer import synthesize_uzbek_speech
@@ -100,6 +100,8 @@ async def _run(job_id, source, is_youtube, voice_gender, user, progress) -> Dict
     try:
         await progress("Yuklab olish", 15, "Video va audio oqimlari tayyorlanmoqda...")
         if is_youtube:
+            # tarif limiti: hech narsa yuklanmasdan oldin
+            check_duration_quota(user, await asyncio.to_thread(get_youtube_duration, source))
             video_task = asyncio.create_task(asyncio.to_thread(download_youtube_video_stream, source, job_dir))
             audio_res = await asyncio.to_thread(download_youtube_audio, source, job_dir)
             audio_path = audio_res["audio_path"]

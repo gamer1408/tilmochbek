@@ -53,6 +53,12 @@ def _get(path: str, url: str, dest: Path, timeout: int):
         return r.headers
 
 
+def fetch_duration(url: str) -> float:
+    r = requests.get(f"{_STATE['url']}/info", params={"url": url}, headers={"X-Key": ADMIN_KEY}, timeout=20)
+    r.raise_for_status()
+    return float(r.json().get("duration") or 0)
+
+
 def fetch_audio(url: str, job_dir: Path) -> Dict[str, Any]:
     job_dir.mkdir(parents=True, exist_ok=True)
     out = job_dir / "audio.mp3"
