@@ -1,6 +1,7 @@
 import os
 import sys
 import logging
+from concurrent.futures import ThreadPoolExecutor
 import subprocess
 import asyncio
 from pathlib import Path
@@ -44,28 +45,39 @@ def assemble_full_uzbek_audio(
 
     logger.info(f"Assembling full Uzbek audio track (duration: {total_duration_s:.2f}s, segments: {len(segments)})...")
 
-    # 24kHz mono/stereo base track
-    full_track = AudioSegment.silent(duration=total_duration_ms, frame_rate=24000)
+    # Bitta tayyor bufer (24 kHz, mono, 16 bit): gaplar o'z joyiga yoziladi. Ular bir-birining ustiga tushmaydi,
+    # shuning uchun har gapda butun trekni qayta nusxalash (overlay) shart emas edi.
+    rate = 24000
+    buf = bytearray(int(total_duration_ms * rate / 1000) * 2)
+
+    def _decode(seg):
+        path = seg.get("speech_path")
+        if not path or not os.path.exists(path):
+            return None
+        try:
+            return AudioSegment.from_file(path).set_frame_rate(rate).set_channels(1).set_sample_width(2)
+        except Exception as seg_err:
+            logger.warning(f"Failed to decode segment: {seg_err}")
+            return None
 
     cursor_ms = 0
     GAP_MS = 120
     ordered = sorted(segments, key=lambda x: float(x.get("start", 0.0)))
-    for idx, seg in enumerate(ordered):
-        speech_path = seg.get("speech_path")
-        if not speech_path or not os.path.exists(speech_path):
-            continue
-        try:
-            seg_audio = AudioSegment.from_file(speech_path)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        for seg, seg_audio in zip(ordered, pool.map(_decode, ordered)):
+            if seg_audio is None:
+                continue
             wanted_ms = int(max(0, float(seg.get("start", 0.0))) * 1000)
             # Never overlap the previous voice: wait until it has finished
             start_ms = max(wanted_ms, cursor_ms)
-            full_track = full_track.overlay(seg_audio, position=start_ms)
+            pos = int(start_ms * rate / 1000) * 2
+            data = seg_audio.raw_data[:max(0, len(buf) - pos)]
+            buf[pos:pos + len(data)] = data
             cursor_ms = start_ms + len(seg_audio) + GAP_MS
             seg["dub_start"] = round(start_ms / 1000.0, 2)
             seg["dub_lag"] = round((start_ms - wanted_ms) / 1000.0, 2)
-        except Exception as seg_err:
-            logger.warning(f"Failed to overlay segment {idx}: {seg_err}")
 
+    full_track = AudioSegment(data=bytes(buf), sample_width=2, frame_rate=rate, channels=1)
     full_track.export(output_audio_path, format="wav")
     logger.info(f"Uzbek vocal track exported: {output_audio_path} ({os.path.getsize(output_audio_path)} bytes)")
     return output_audio_path

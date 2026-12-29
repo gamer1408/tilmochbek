@@ -207,27 +207,25 @@ def get_youtube_duration(url: str) -> float:
     return seconds
 
 
-def download_youtube_audio(url: str, job_dir: Path) -> Dict[str, Any]:
-    """Avval uy kompyuteridagi relay (agar ulangan bo'lsa), bo'lmasa to'g'ridan-to'g'ri yuklash."""
+def _direct_then_relay(direct_fn, relay_name: str, url: str, job_dir: Path):
+    """Avval server o'zi yuklaydi (tez). Yiqilsa, uy kompyuteridagi relay zaxira yo'l bo'ladi:
+    relay orqali uzun video Cloudflare vaqt chegarasiga (HTTP 524) urilib, vaqt yo'qotardi."""
     from backend import relay
-    url = canonical_url(url)
-    if relay.relay_available():
-        try:
-            return relay.fetch_audio(url, job_dir)
-        except Exception as e:
-            logger.warning(f"Relay audio yiqildi, to'g'ridan-to'g'ri urinamiz: {e}")
-    return _with_retries(_direct_download_youtube_audio, url, job_dir)
+    try:
+        return _with_retries(direct_fn, url, job_dir)
+    except Exception as e:
+        if any(k in str(e).lower() for k in _FINAL_ERRORS) or not relay.relay_available():
+            raise
+        logger.warning(f"To'g'ridan-to'g'ri yuklash yiqildi, relay orqali urinamiz: {str(e)[:200]}")
+        return getattr(relay, relay_name)(url, job_dir)
+
+
+def download_youtube_audio(url: str, job_dir: Path) -> Dict[str, Any]:
+    return _direct_then_relay(_direct_download_youtube_audio, "fetch_audio", canonical_url(url), job_dir)
 
 
 def download_youtube_video_stream(url: str, job_dir: Path) -> str:
-    from backend import relay
-    url = canonical_url(url)
-    if relay.relay_available():
-        try:
-            return relay.fetch_video(url, job_dir)
-        except Exception as e:
-            logger.warning(f"Relay video yiqildi, to'g'ridan-to'g'ri urinamiz: {e}")
-    return _with_retries(_direct_download_youtube_video_stream, url, job_dir)
+    return _direct_then_relay(_direct_download_youtube_video_stream, "fetch_video", canonical_url(url), job_dir)
 
 
 def download_youtube_video(url: str, job_dir: Path) -> Dict[str, Any]:

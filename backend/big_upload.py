@@ -2,6 +2,7 @@
 TELEGRAM_API_ID va TELEGRAM_API_HASH (my.telegram.org) berilmasa o'chiq turadi."""
 import os
 import json
+import time
 import shutil
 import asyncio
 import logging
@@ -47,9 +48,11 @@ async def send(bot, chat_id: int, path, duration: float, reply_markup=None) -> i
     from telethon.tl.types import InputPeerUser, DocumentAttributeVideo
     client = await _get_client()
     w, h = await asyncio.to_thread(_size, str(path))
+    started = time.time()
     msg = await client.send_file(InputPeerUser(chat_id, 0), str(path), supports_streaming=True,
                                  attributes=[DocumentAttributeVideo(duration=int(duration or 0), w=w, h=h,
                                                                     supports_streaming=True)])
+    logger.info(f"Telegramga yuklandi: {os.path.getsize(path) / 1048576:.0f} MB, {time.time() - started:.0f} s")
     if reply_markup:
         try:
             await bot.edit_message_reply_markup(chat_id=chat_id, message_id=msg.id, reply_markup=reply_markup)

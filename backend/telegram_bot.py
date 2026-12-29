@@ -631,8 +631,11 @@ async def _profile_text(user: User) -> str:
 
 
 def _profile_kb() -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="💎 Tariflar", callback_data="show_plans")], back_row("home")])
+    rows = [[InlineKeyboardButton(text="💎 Tariflar", callback_data="show_plans")]]
+    if is_public_url(PUBLIC_BASE_URL):
+        rows.append([InlineKeyboardButton(text="🌐 Web sahifam", url=PUBLIC_BASE_URL)])
+    rows.append(back_row("home"))
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 async def handle_profile_command(message: types.Message):
@@ -853,7 +856,6 @@ async def process_job(chat_id: int, status_msg: types.Message, source: str, is_y
                 copy = await big_upload.bot_copy(status_msg.bot, chat_id, mid, tg_store.chat_id())
                 await tg_store.save_dub(status_msg.bot, user, source, voice_gender,
                                         title, float(result.get("duration") or 0), copy)
-            await _send_counted_note(status_msg.bot, chat_id, user)
         elif out_path.stat().st_size <= TG_UPLOAD_LIMIT:
             await safe_edit(status_msg, "🚀 Dublyaj tayyor! Video yuborilmoqda...")
             sent = await status_msg.bot.send_video(chat_id=chat_id, video=FSInputFile(str(out_path), filename="tilmochbek.mp4"),
@@ -862,12 +864,11 @@ async def process_job(chat_id: int, status_msg: types.Message, source: str, is_y
             if is_youtube:
                 await tg_store.save_dub(status_msg.bot, user, source, voice_gender,
                                         title, float(result.get("duration") or 0), sent)
-            await _send_counted_note(status_msg.bot, chat_id, user)
         elif link:
             await safe_edit(status_msg,
                             f"{caption}\n\n▶️ Video katta (Telegram 50 MB dan oshiq fayl yubormaydi), shu sababli havola orqali ko'rasiz va xohlasangiz yuklab olasiz. "
                             f"{_link_note()} Keyinroq ham /tarix orqali topasiz.",
-                            parse_mode=ParseMode.HTML, reply_markup=kb)
+                            parse_mode=ParseMode.HTML, reply_markup=_result_kb(job_id, watch=True))
         else:
             await safe_edit(status_msg, f"{caption}\n\n⚠️ Video 50 MB dan katta. Uni veb-saytdan yuklab oling.",
                             parse_mode=ParseMode.HTML)
@@ -900,16 +901,16 @@ READY_STEP_SECONDS = 1.4
 UNSUPPORTED_TEXT = "⚠️ Playlist va jonli efirlarni qabul qilmaymiz. Bitta video havolasini yuboring."
 
 
-def _result_kb(job_id: str, link_ok: bool = True) -> InlineKeyboardMarkup:
+def _result_kb(job_id: str, link_ok: bool = True, watch: bool = False) -> InlineKeyboardMarkup:
     share = [InlineKeyboardButton(text="📤 Do'stga ulashish", callback_data="share")]
     if not link_ok or not is_public_url(PUBLIC_BASE_URL):
         return InlineKeyboardMarkup(inline_keyboard=[share])
     link = f"{PUBLIC_BASE_URL}/d/{job_id}"
-    return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text=_link_btn_text(), url=link)],
-        [InlineKeyboardButton(text="📄 Subtitr (.srt)", url=f"{link}/srt"),
-         InlineKeyboardButton(text="📂 Videolarim", callback_data="history")],
-        share])
+    rows = [[InlineKeyboardButton(text=_link_btn_text(), url=link)]] if watch else []
+    rows.append([InlineKeyboardButton(text="📄 Subtitr (.srt)", url=f"{link}/srt"),
+                 InlineKeyboardButton(text="📂 Videolarim", callback_data="history")])
+    rows.append(share)
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def share_caption(user_id: int) -> str:
@@ -931,15 +932,6 @@ async def handle_share_callback(query: types.CallbackQuery):
         await msg.bot.send_message(msg.chat.id, share_caption(user.id), parse_mode=ParseMode.HTML)
     await msg.bot.send_message(msg.chat.id, f"👆 Shu xabarni do'stingizga uzating. U kirsa, sizga "
                                             f"+{REFERRAL_BONUS_VIDEOS} video qo'shiladi.")
-
-
-async def _send_counted_note(bot_: Bot, chat_id: int, user: User) -> None:
-    try:
-        async with get_db_context() as db:
-            usage = await get_usage(db, await db.get(User, user.id))
-        await bot_.send_message(chat_id, f"✅ Limitingizdan 1 ta video ayirildi. Qoldi: {usage['videos_remaining']} ta.")
-    except Exception as e:
-        logger.warning(f"note failed: {e}")
 
 
 async def _deliver_cached(msg: types.Message, user: User, url: str, gender: str) -> bool:
@@ -986,7 +978,7 @@ async def _deliver_cached(msg: types.Message, user: User, url: str, gender: str)
                 copy = await big_upload.bot_copy(msg.bot, msg.chat.id, mid, tg_store.chat_id())
                 await tg_store.save_dub(msg.bot, user, url, gender, title, duration, copy)
             else:                             # 50 MB dan katta: havola orqali
-                await safe_edit(msg, f"✅ <b>{esc(title[:200])}</b>\n\n{_link_note()}", parse_mode=ParseMode.HTML, reply_markup=kb)
+                await safe_edit(msg, f"✅ <b>{esc(title[:200])}</b>\n\n{_link_note()}", parse_mode=ParseMode.HTML, reply_markup=_result_kb(job_id, bool(path), watch=True))
             async with get_db_context() as db:
                 await deduct_job_credits(db, user.id, duration)
                 db.add(DubJob(
@@ -999,7 +991,6 @@ async def _deliver_cached(msg: types.Message, user: User, url: str, gender: str)
             _busy_users.discard(msg.chat.id)
         sheets.log("video_berildi", user.telegram_id, user.full_name,
                    f"{tg_store.code(item.id) if item else ''} {url} {gender}")
-        await _send_counted_note(msg.bot, msg.chat.id, user)
         from backend import funnel
         _spawn(funnel.maybe_invite_quiz(msg.chat.id, user.id))
         return True

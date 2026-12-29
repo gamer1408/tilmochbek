@@ -92,7 +92,7 @@ def test_stored_video_is_sent_and_counted():
         async with get_db_context() as db:
             assert (await q.get_usage(db, u))["videos_remaining"] == 0   # bepul 1 ta video ayirildi
         assert sent[0]["video"] == "F2" and "caption" not in sent[0]
-        assert len([t for t in shown if "/5]" in t]) == 5 and "Qoldi: 0" in shown[-1] and 555 not in tb._busy_users
+        assert len([t for t in shown if "/5]" in t]) == 5 and not any("ayirildi" in t for t in shown) and 555 not in tb._busy_users
     asyncio.run(run())
 
 
