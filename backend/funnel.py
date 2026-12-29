@@ -395,6 +395,42 @@ async def followup_tick(now: Optional[datetime.datetime] = None) -> int:
     return sent
 
 
+async def free_renew_tick(now: Optional[datetime.datetime] = None) -> int:
+    """Bepul limiti qayta ochilganlarga bir marta eslatma. Faqat Toshkent vaqti 10:00-20:00 da."""
+    tb = _tb()
+    bot = tb.bot
+    now = now or utcnow()
+    if not bot or not 10 <= (now + TZ).hour < 20:
+        return 0
+    week = datetime.timedelta(days=PLANS["free"]["days"])
+    sent = 0
+    async with get_db_context() as db:
+        last = (await db.execute(select(DubJob.user_id, func.max(DubJob.created_at)).where(
+            DubJob.status == "completed").group_by(DubJob.user_id))).all()
+        due = {uid: t for uid, t in last if uid and t and week <= now - t <= datetime.timedelta(days=30)}
+        if not due:
+            return 0
+        users = (await db.execute(select(User).where(User.id.in_(list(due)), User.telegram_id.isnot(None)))).scalars().all()
+        for u in users:
+            if effective_plan_key(u) != "free" or (u.free_notice_at and u.free_notice_at > due[u.id]):
+                continue
+            u.free_notice_at = now
+            await db.commit()
+            kb = InlineKeyboardMarkup(inline_keyboard=[
+                [InlineKeyboardButton(text="🎁 TOP-10 darslar", callback_data="top10")], _home_row()])
+            try:
+                await bot.send_message(
+                    u.telegram_id, "🎁 <b>Bepul videongiz yangilandi!</b>\n\nYana 1 ta videoni (30 daqiqagacha) "
+                    "o'zbekcha ko'rishingiz mumkin. YouTube havolasini yuboring.", parse_mode=ParseMode.HTML, reply_markup=kb)
+                sent += 1
+            except Exception as e:  # botni bloklagan: qayta urinmaymiz
+                logger.info(f"free renew notice not sent to {u.telegram_id}: {e}")
+            if sent >= 100:  # qolganlari keyingi aylanishda
+                break
+            await asyncio.sleep(0.05)
+    return sent
+
+
 async def followup_loop(interval_s: int = 1800):
     await asyncio.sleep(90)
     while True:
@@ -404,6 +440,10 @@ async def followup_loop(interval_s: int = 1800):
                 logger.info(f"Follow-up messages sent: {n}")
         except Exception as e:
             logger.error(f"followup_loop error: {e}")
+        try:
+            await free_renew_tick()
+        except Exception as e:
+            logger.error(f"free_renew error: {e}")
         await asyncio.sleep(interval_s)
 
 

@@ -231,3 +231,36 @@ def test_length_limit_checked_before_download(monkeypatch):
         asyncio.run(svc.execute_dubbing(job_id="limit-job", source="https://youtu.be/CCCCCCCCCCC", is_youtube=True,
                                         voice_gender="male", user=User(id=None, plan="free"), progress=prog))
     assert started == []
+
+
+def test_share_and_free_renew(monkeypatch):
+    import asyncio, datetime, types, uuid
+    from backend import funnel, telegram_bot as tb
+    from backend.db import init_db, get_db_context
+    from backend.models import User, DubJob
+
+    assert "<b>@" in tb.share_caption(7) and "start=ref_7" in tb.share_caption(7)
+    assert tb._result_kb("x", False).inline_keyboard[-1][0].callback_data == "share"
+    sent = []
+
+    async def send_message(chat_id, text, **kw):
+        sent.append(chat_id)
+
+    monkeypatch.setattr(tb, "bot", types.SimpleNamespace(send_message=send_message))
+    noon = datetime.datetime(2030, 1, 10, 7, 0)  # Toshkentda 12:00
+
+    async def run():
+        await init_db()
+        async with get_db_context() as db:
+            u = User(full_name="Renew", telegram_id=555000222)
+            db.add(u)
+            await db.flush()
+            db.add(DubJob(id=uuid.uuid4().hex, user_id=u.id, youtube_url="u", status="completed",
+                          created_at=noon - datetime.timedelta(days=8)))
+            await db.commit()
+        await funnel.free_renew_tick(noon)
+        await funnel.free_renew_tick(noon + datetime.timedelta(hours=1))
+        await funnel.free_renew_tick(noon + datetime.timedelta(hours=12))  # tunda yubormaydi
+
+    asyncio.run(run())
+    assert sent.count(555000222) == 1

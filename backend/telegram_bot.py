@@ -900,14 +900,37 @@ READY_STEP_SECONDS = 1.4
 UNSUPPORTED_TEXT = "⚠️ Playlist va jonli efirlarni qabul qilmaymiz. Bitta video havolasini yuboring."
 
 
-def _result_kb(job_id: str) -> Optional[InlineKeyboardMarkup]:
-    if not is_public_url(PUBLIC_BASE_URL):
-        return None
+def _result_kb(job_id: str, link_ok: bool = True) -> InlineKeyboardMarkup:
+    share = [InlineKeyboardButton(text="📤 Do'stga ulashish", callback_data="share")]
+    if not link_ok or not is_public_url(PUBLIC_BASE_URL):
+        return InlineKeyboardMarkup(inline_keyboard=[share])
     link = f"{PUBLIC_BASE_URL}/d/{job_id}"
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text=_link_btn_text(), url=link)],
         [InlineKeyboardButton(text="📄 Subtitr (.srt)", url=f"{link}/srt"),
-         InlineKeyboardButton(text="📂 Videolarim", callback_data="history")]])
+         InlineKeyboardButton(text="📂 Videolarim", callback_data="history")],
+        share])
+
+
+def share_caption(user_id: int) -> str:
+    return ("🎬 Videoni o'zbek tilida tomosha qiling!\n\n"
+            f"<b>@{TELEGRAM_BOT_USERNAME}</b>\n"
+            f"👉 https://t.me/{TELEGRAM_BOT_USERNAME}?start=ref_{user_id}")
+
+
+async def handle_share_callback(query: types.CallbackQuery):
+    """Ulashish uchun nusxa: video + bot nomi qalin yozilgan izoh va taklif havolasi."""
+    await query.answer()
+    user = await get_or_create_telegram_user(query.from_user)
+    msg = query.message
+    video = getattr(msg, "video", None)
+    if video:
+        await msg.bot.send_video(chat_id=msg.chat.id, video=video.file_id, caption=share_caption(user.id),
+                                 parse_mode=ParseMode.HTML)
+    else:
+        await msg.bot.send_message(msg.chat.id, share_caption(user.id), parse_mode=ParseMode.HTML)
+    await msg.bot.send_message(msg.chat.id, f"👆 Shu xabarni do'stingizga uzating. U kirsa, sizga "
+                                            f"+{REFERRAL_BONUS_VIDEOS} video qo'shiladi.")
 
 
 async def _send_counted_note(bot_: Bot, chat_id: int, user: User) -> None:
@@ -948,7 +971,7 @@ async def _deliver_cached(msg: types.Message, user: User, url: str, gender: str)
                 await safe_edit(msg, text)
                 await asyncio.sleep(READY_STEP_SECONDS)
             job_id = uuid.uuid4().hex
-            kb = _result_kb(job_id) if path else None
+            kb = _result_kb(job_id, bool(path))
             if item:
                 await tg_store.send(msg.bot, msg.chat.id, item.tg_file_id, reply_markup=kb)
                 await msg.delete()
@@ -1192,6 +1215,7 @@ def setup_handlers(d: Dispatcher):
     d.message.register(handle_recs_command, Command("tavsiya", "tavsiyalar"))
     d.message.register(handle_history_command, Command("tarix", "videolarim"))
     d.callback_query.register(handle_history_callback, F.data == "history")
+    d.callback_query.register(handle_share_callback, F.data == "share")
     d.callback_query.register(handle_recs_callback, F.data.in_({"show_recs", "show_top"}))
     d.callback_query.register(handle_publish_callback, F.data.startswith("pub:") | (F.data == "pubx"))
     d.message.register(handle_xarajat_command, Command("xarajat"))

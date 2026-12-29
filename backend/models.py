@@ -37,6 +37,7 @@ class User(Base):
     first_offer_until = Column(DateTime, nullable=True)  # 24 soat ichida birinchi xarid: +3 video
     followup_stage = Column(Integer, default=0)          # 0..3: 1/3/7-kun xabarlari
     signup_source = Column(String(32), nullable=True)    # qayerdan kelgan: bot | sayt | taklif | kanal | top10 | ig_dars ...
+    free_notice_at = Column(DateTime, nullable=True)     # «bepul videongiz yangilandi» oxirgi marta
     created_at = Column(DateTime, default=datetime.datetime.utcnow)
 
     jobs = relationship("DubJob", back_populates="user", cascade="all, delete-orphan")
