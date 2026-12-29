@@ -16,7 +16,7 @@ from sqlalchemy import select, func
 from backend import sheets
 from backend.config import TEMP_DIR, ADMIN_TELEGRAM_IDS
 from backend.db import get_db_context
-from backend.models import User, DubJob, Payment, Recommendation, UserRecommendation, LinkEvent, PartnerWaitlist, ActionLog
+from backend.models import User, DubJob, Payment, Recommendation, UserRecommendation, LinkEvent, PartnerWaitlist, ActionLog, Feedback
 from backend.pipeline.quota import PLANS, price_for, effective_plan_key
 
 logger = logging.getLogger("Tilmochbek-Funnel")
@@ -804,6 +804,19 @@ async def build_feed_xlsx() -> Tuple[str, Dict[str, int]]:
             uname(by_tg.get(x.telegram_id)), x.telegram_id, x.kind, x.detail] for x in actions],
           [16, 22, 16, 14, 8, 70])
 
+    # Izohlar (anonim bo'lsa kimligi yo'q), eng yangisi tepada
+    async with get_db_context() as db:
+        notes = (await db.execute(select(Feedback).order_by(Feedback.id.desc()))).scalars().all()
+    states = {"yangi": "Yangi", "korildi": "Ko'rildi", "hal": "Hal qilindi"}
+    sheet(wb.create_sheet("Izohlar"),
+          ["№", "Vaqt (Toshkent)", "Turi", "Ism", "Username", "Telegram ID", "Izoh", "Belgilanganmi", "Holat",
+           "Kim belgiladi", "Belgilangan vaqt", "Bonus video"],
+          [[n.id, _fmt(n.created_at), "anonim" if n.anonymous else "ismli", n.full_name or "",
+            f"@{n.username}" if n.username else "", n.telegram_id or "", n.text,
+            "ha" if n.marked_at else "yo'q", states.get(n.status, n.status), n.marked_by or "",
+            _fmt(n.marked_at) if n.marked_at else "", n.bonus or 0] for n in notes],
+          [6, 16, 9, 22, 16, 14, 70, 13, 12, 20, 16, 9])
+
     # 5. Tavsiyalar ochilishi
     rrows = [[r.title, f"https://youtu.be/{r.video_key}" if r.video_key else "", round(float(r.duration or 0) / 60, 1),
               int(rec_opens.get(r.id, 0)), "faol" if r.active else "o'chirilgan", _fmt(r.created_at, False)]
@@ -865,7 +878,7 @@ async def handle_feed_admin(message: types.Message):
             FSInputFile(path),
             caption=(f"📊 Tilmochbek hisobot\nFoydalanuvchilar: {s['users']} (to'lagan: {s['paying']})\n"
                      f"So'rovlar: {s['jobs']} (muvaffaqiyatli: {s['ok']})\nNoyob videolar: {s['videos']}\n\n"
-                     "Varaqlar: Xulosa · Videolar · Havolalar · So'rovlar · Foydalanuvchilar · Harakatlar · Tavsiyalar"))
+                     "Varaqlar: Xulosa · Videolar · Havolalar · So'rovlar · Foydalanuvchilar · Harakatlar · Izohlar · Tavsiyalar"))
     finally:
         try:
             os.remove(path)

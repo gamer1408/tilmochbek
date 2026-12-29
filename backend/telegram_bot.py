@@ -19,7 +19,7 @@ from backend.config import (
     PAYMENT_INFO, SUPPORT_CONTACT, FILE_TTL_HOURS,
 )
 from backend.models import User, Recommendation, UserRecommendation, PartnerWaitlist
-from backend import storage, sheets, tg_store, yt, big_upload
+from backend import storage, sheets, tg_store, yt, big_upload, feedback
 from backend.db import get_db_context
 from backend.service import execute_dubbing, friendly_error
 from backend.pipeline.downloader import get_youtube_duration
@@ -107,7 +107,8 @@ def main_keyboard() -> InlineKeyboardMarkup:
     ], [InlineKeyboardButton(text="🎁 TOP-10 darslar", callback_data="top10")],
         [InlineKeyboardButton(text="📂 Videolarim", callback_data="history"),
         InlineKeyboardButton(text="⭐ Tavsiyalar", callback_data="show_recs")],
-        [InlineKeyboardButton(text="🤝 Hamkorlik", callback_data="partner")]]
+        [InlineKeyboardButton(text="🤝 Hamkorlik", callback_data="partner")],
+        [feedback.button()]]
     if is_public_url(PUBLIC_BASE_URL):
         rows.insert(0, [InlineKeyboardButton(text="🌐 Veb-sayt", url=PUBLIC_BASE_URL)])
     return InlineKeyboardMarkup(inline_keyboard=rows)
@@ -634,6 +635,7 @@ def _profile_kb() -> InlineKeyboardMarkup:
     rows = [[InlineKeyboardButton(text="💎 Tariflar", callback_data="show_plans")]]
     if is_public_url(PUBLIC_BASE_URL):
         rows.append([InlineKeyboardButton(text="🌐 Web sahifam", url=PUBLIC_BASE_URL)])
+    rows.append([feedback.button()])
     rows.append(back_row("home"))
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
@@ -904,11 +906,12 @@ UNSUPPORTED_TEXT = "⚠️ Playlist va jonli efirlarni qabul qilmaymiz. Bitta vi
 def _result_kb(job_id: str, link_ok: bool = True, watch: bool = False) -> InlineKeyboardMarkup:
     share = [InlineKeyboardButton(text="📤 Do'stga ulashish", callback_data="share")]
     if not link_ok or not is_public_url(PUBLIC_BASE_URL):
-        return InlineKeyboardMarkup(inline_keyboard=[share])
+        return InlineKeyboardMarkup(inline_keyboard=[[feedback.button()], share])
     link = f"{PUBLIC_BASE_URL}/d/{job_id}"
     rows = [[InlineKeyboardButton(text=_link_btn_text(), url=link)]] if watch else []
     rows.append([InlineKeyboardButton(text="📄 Subtitr (.srt)", url=f"{link}/srt"),
                  InlineKeyboardButton(text="📂 Videolarim", callback_data="history")])
+    rows.append([feedback.button()])
     rows.append(share)
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
@@ -1196,6 +1199,7 @@ def setup_handlers(d: Dispatcher):
     d.message.outer_middleware(sheets.middleware)
     d.callback_query.outer_middleware(sheets.middleware)
     tg_store.register(d)  # eng birinchi: ombor guruhidagi video dublyajga ketmasin
+    feedback.register(d)  # izoh kutilayotgan bo'lsa, matn boshqa bo'limlarga ketmasin
     d.message.register(handle_start_command, CommandStart())
     d.message.register(handle_plans_command, Command("tarif", "tariflar", "plans"))
     d.message.register(handle_profile_command, Command("profil", "profile"))
@@ -1248,6 +1252,7 @@ async def start_telegram_bot():
                 types.BotCommand(command="tavsiya", description="Tavsiyalar: siz ochgan videolar"),
                 types.BotCommand(command="taklif", description="Do'st taklif qilish: bonus videolar"),
                 types.BotCommand(command="yordam", description="Qo'llanma"),
+                types.BotCommand(command="izoh", description="Izoh qoldirish"),
             ])
         except Exception as e:
             logger.warning(f"set_my_commands failed: {e}")

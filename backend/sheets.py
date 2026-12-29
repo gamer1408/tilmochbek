@@ -184,7 +184,8 @@ async def middleware(handler, event, data):
     try:
         user = event.from_user
         message = getattr(event, "message", None) or event
-        if user and message.chat.type == "private":
+        from backend import feedback
+        if user and message.chat.type == "private" and not feedback.is_private_event(user.id, event):
             if hasattr(event, "data"):
                 _record("tugma", user, event.data)
             else:

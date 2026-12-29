@@ -137,7 +137,7 @@ def terms() -> HTMLResponse:
 
 def privacy() -> HTMLResponse:
     main = '''<div class="page doc"><p class="kicker">Hujjat</p><h1>Maxfiylik siyosati</h1>
-<h2>Qanday ma'lumot saqlanadi</h2><ul><li>Telegram ID, ism va username: hisobingizni aniqlash uchun.</li><li>Siz yuborgan video havolalari va tayyor natijalar: «Videolarim» bo'limi uchun.</li><li>To'lovlar tarixi: tarifni yoqish va hisob-kitob uchun.</li><li>Botdagi harakatlaringiz (yuborilgan xabar va bosilgan tugmalar): xizmatni yaxshilash uchun, xizmat bazasida va yopiq Google jadvalida.</li></ul>
+<h2>Qanday ma'lumot saqlanadi</h2><ul><li>Telegram ID, ism va username: hisobingizni aniqlash uchun.</li><li>Siz yuborgan video havolalari va tayyor natijalar: «Videolarim» bo'limi uchun.</li><li>To'lovlar tarixi: tarifni yoqish va hisob-kitob uchun.</li><li>Botdagi harakatlaringiz (yuborilgan xabar va bosilgan tugmalar): xizmatni yaxshilash uchun, xizmat bazasida va yopiq Google jadvalida.</li><li>Izohlar: anonim yuborilsa ism va Telegram ID saqlanmaydi; ismingiz bilan yuborsangiz, izoh bilan birga saqlanadi.</li></ul>
 <h2>Qanday ma'lumot saqlanmaydi</h2><ul><li>Parol: kirish faqat Telegram tasdig'i orqali, parol so'ralmaydi.</li><li>Bank karta ma'lumotlari: to'lovlar Click tizimi tomonida qayta ishlanadi.</li></ul>
 <h2>Kim ko'radi</h2><p>Tayyor videolaringiz faqat sizning «Videolarim» bo'limingizda ko'rinadi. Ko'rish havolasini o'zingiz ulashsangiz, uni ochgan odam videoni ko'radi.</p>
 <h2>O'chirish</h2><p>Hisobingiz va ma'lumotlaringizni o'chirish uchun Telegram bot orqali murojaat qiling.</p></div>'''

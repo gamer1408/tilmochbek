@@ -210,6 +210,23 @@ class LinkEvent(Base):
     updated_at = Column(DateTime, nullable=True)
 
 
+class Feedback(Base):
+    """Foydalanuvchi izohlari. Anonim bo'lsa telegram_id, username va full_name bo'sh qoladi."""
+    __tablename__ = "feedback"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    anonymous = Column(Boolean, default=True)
+    telegram_id = Column(BigInteger, nullable=True)
+    username = Column(String(64), nullable=True)
+    full_name = Column(String(255), nullable=True)
+    text = Column(Text, nullable=False)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow, index=True)
+    status = Column(String(16), default="yangi")      # yangi | korildi | hal
+    marked_by = Column(String(255), nullable=True)
+    marked_at = Column(DateTime, nullable=True)
+    bonus = Column(Integer, default=0)
+
+
 class ActionLog(Base):
     """Botdagi har bir xabar va tugma bosilishi (/feed hisobotidagi «Harakatlar» varag'i uchun)."""
     __tablename__ = "action_logs"
