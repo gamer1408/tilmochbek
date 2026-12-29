@@ -16,7 +16,7 @@ from sqlalchemy import select, func
 from backend import sheets
 from backend.config import TEMP_DIR, ADMIN_TELEGRAM_IDS
 from backend.db import get_db_context
-from backend.models import User, DubJob, Payment, Recommendation, UserRecommendation, LinkEvent
+from backend.models import User, DubJob, Payment, Recommendation, UserRecommendation, LinkEvent, PartnerWaitlist, ActionLog
 from backend.pipeline.quota import PLANS, price_for, effective_plan_key
 
 logger = logging.getLogger("Tilmochbek-Funnel")
@@ -520,12 +520,23 @@ def _counts(values: List[str]) -> str:
     return ", ".join(f"{k}: {n}" for k, n in sorted(c.items(), key=lambda x: -x[1]))
 
 
+def _safe(v):
+    if not isinstance(v, str):
+        return v
+    v = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", v)[:32000]
+    return "'" + v if v[:1] in ("=", "+", "-", "@") and not re.fullmatch(r"@\w+", v) else v
+
+
 async def build_feed_xlsx() -> Tuple[str, Dict[str, int]]:
     from openpyxl import Workbook
     from openpyxl.styles import Font, PatternFill, Alignment
 
+    await sheets.flush_actions()
     async with get_db_context() as db:
         users = {u.id: u for u in (await db.execute(select(User))).scalars().all()}
+        all_pays = (await db.execute(select(Payment).order_by(Payment.created_at))).scalars().all()
+        partners = {w.telegram_id: w for w in (await db.execute(select(PartnerWaitlist))).scalars().all()}
+        actions = (await db.execute(select(ActionLog).order_by(ActionLog.created_at.desc()).limit(100000))).scalars().all()
         jobs = (await db.execute(select(DubJob).order_by(DubJob.created_at.desc()))).scalars().all()
         pays = (await db.execute(select(Payment).where(Payment.status == "paid"))).scalars().all()
         recs = (await db.execute(select(Recommendation))).scalars().all()
@@ -603,6 +614,7 @@ async def build_feed_xlsx() -> Tuple[str, Dict[str, int]]:
             c.font, c.fill = head_font, head_fill
             c.alignment = Alignment(vertical="center", wrap_text=True)
         for r in rows:
+            r = [_safe(v) for v in r]
             ws.append(r)
             for col in link_cols:
                 val = r[col - 1]
@@ -682,27 +694,75 @@ async def build_feed_xlsx() -> Tuple[str, Dict[str, int]]:
            "Daqiqa", "Ovoz", "Holat", "Xato", "Maqsad", "Mavzu"],
           jrows, [16, 22, 16, 28, 14, 9, 30, 40, 8, 7, 10, 30, 16, 18], link_cols=(4, 7))
 
-    # 4. Foydalanuvchilar
+    # 4. Foydalanuvchilar: har bir odamning butun tarixi bitta qatorda
     per_user: Dict[int, List[DubJob]] = {}
     for j in jobs:
         if j.user_id:
             per_user.setdefault(j.user_id, []).append(j)
+    pays_by_user: Dict[int, list] = {}
+    for p in all_pays:
+        pays_by_user.setdefault(p.user_id, []).append(p)
+    links_by_user: Dict[int, list] = {}
+    for ev in reversed(links):
+        links_by_user.setdefault(ev.user_id, []).append(ev)
+    acts_by_tg: Dict[int, list] = {}
+    for act in reversed(actions):
+        acts_by_tg.setdefault(act.telegram_id, []).append(act)
+    invited: Dict[int, int] = {}
+    for u in users.values():
+        if u.referred_by:
+            invited[u.referred_by] = invited.get(u.referred_by, 0) + 1
+
     urows = []
     for u in sorted(users.values(), key=lambda x: x.created_at or datetime.datetime.min, reverse=True):
         uj = per_user.get(u.id, [])
         ok = [j for j in uj if j.status == "completed"]
         ref = users.get(u.referred_by) if u.referred_by else None
-        urows.append([u.id, u.full_name, uname(u), ulink(u), u.telegram_id or "", _fmt(u.created_at, False), _src(u),
-                      u.plan or "free", _fmt(u.plan_expires_at, False), len(uj), len(ok),
-                      round(sum(float(j.video_duration or 0) for j in ok) / 60), len(paid_by_user.get(u.id, [])),
-                      sum(paid_by_user.get(u.id, [])), _label(GOALS, u.quiz_goal), VOLUMES.get(u.quiz_volume or "", ""),
-                      _label(TOPICS, u.quiz_topic), "ha" if u.call_requested_at else "",
-                      (ref.full_name if ref else ""), _fmt(max((j.created_at for j in uj if j.created_at), default=None))])
+        ps = pays_by_user.get(u.id, [])
+        paid = [p for p in ps if p.status == "paid"]
+        ul = links_by_user.get(u.id, [])
+        acts = acts_by_tg.get(u.telegram_id, [])
+        partner = partners.get(u.telegram_id)
+        history = []
+        for ev in ul:
+            job = job_by_id.get(ev.job_id) if ev.job_id else None
+            history.append(f"{_fmt(ev.created_at)} | {ev.url} | {link_outcome(ev, job, now)[1]}")
+        steps = [f"{_fmt(x.created_at)} {x.kind}: {x.detail}" for x in acts]
+        seen = [t for t in [u.created_at] + [x.created_at for x in acts] + [ev.created_at for ev in ul]
+                + [j.created_at for j in uj] if t]
+        urows.append([
+            u.id, u.full_name, uname(u), ulink(u), u.telegram_id or "", _fmt(u.created_at), _src(u),
+            _fmt(max(seen, default=None)),
+            _fmt(u.quiz_asked_at), _label(GOALS, u.quiz_goal), VOLUMES.get(u.quiz_volume or "", ""),
+            _label(TOPICS, u.quiz_topic), _fmt(u.quiz_at),
+            _fmt(ps[0].created_at) if ps else "", _fmt(min((p.paid_at for p in paid if p.paid_at), default=None)),
+            len(ps), len(paid), sum(int(p.amount or 0) for p in paid),
+            "\n".join(f"{_fmt(p.created_at)} | {p.plan} | {p.amount} | {p.status}" for p in ps),
+            u.plan or "free", _fmt(u.plan_expires_at),
+            _fmt(partner.created_at) if partner else "", _fmt(u.call_requested_at),
+            (ref.full_name if ref else ""), invited.get(u.id, 0),
+            len(ul), len(uj), len(ok), sum(1 for j in uj if j.status == "failed"),
+            sum(1 for ev in ul if ev.status == "limit"),
+            round(sum(float(j.video_duration or 0) for j in ok) / 60),
+            "\n".join(history[-200:]), sum(1 for x in acts if x.kind == "tugma"),
+            sum(1 for x in acts if x.kind == "xabar"), "\n".join(steps[-300:]),
+        ])
     sheet(wb.create_sheet("Foydalanuvchilar"),
-          ["ID", "Ism", "Username", "Yozish havolasi", "Telegram ID", "Ro'yxatdan o'tgan", "Manba", "Tarif", "Tarif tugashi",
-           "So'rovlar", "Muvaffaqiyatli", "Daqiqa", "To'lovlar", "To'lagan, so'm", "Maqsad", "Hajm (oyiga)", "Mavzu",
-           "Qo'ng'iroq so'ragan", "Kim taklif qilgan", "Oxirgi so'rov"],
-          urows, [6, 22, 16, 28, 14, 12, 12, 9, 12, 9, 9, 8, 8, 11, 14, 12, 16, 9, 20, 16], link_cols=(4,))
+          ["ID", "Ism", "Username", "Yozish havolasi", "Telegram ID", "Birinchi kirgan", "Manba", "Oxirgi faollik",
+           "3 savol taklif qilingan", "1-savol: maqsad", "2-savol: hajm (oyiga)", "3-savol: mavzu", "Savollarga javob bergan vaqt",
+           "To'lovni boshlagan", "Birinchi to'lov tasdiqlangan", "To'lov urinishlari", "Tasdiqlangan to'lovlar", "To'lagan, so'm",
+           "To'lovlar tarixi", "Tarif", "Tarif tugashi", "Hamkorlikka yozilgan", "Qo'ng'iroq so'ragan",
+           "Kim taklif qilgan", "Nechta odam olib kelgan", "Yuborgan havolalari", "Tarjima boshlangan", "Muvaffaqiyatli",
+           "Xato", "Limitga urilgan", "Daqiqa", "So'rovlar tarixi", "Tugma bosgan", "Xabar yozgan", "Harakatlar tarixi"],
+          urows, [6, 22, 16, 28, 14, 16, 12, 16, 16, 24, 14, 20, 16, 16, 16, 10, 10, 11, 40, 9, 16, 16, 16, 20, 10,
+                  10, 10, 10, 8, 10, 8, 70, 9, 9, 50], link_cols=(4,))
+
+    # Har bir xabar va tugma bosilishi, alohida qatorda (eng yangisi tepada)
+    by_tg = {u.telegram_id: u for u in users.values() if u.telegram_id}
+    sheet(wb.create_sheet("Harakatlar"), ["Vaqt (Toshkent)", "Ism", "Username", "Telegram ID", "Turi", "Nima qildi"],
+          [[_fmt(x.created_at), by_tg[x.telegram_id].full_name if x.telegram_id in by_tg else "",
+            uname(by_tg.get(x.telegram_id)), x.telegram_id, x.kind, x.detail] for x in actions],
+          [16, 22, 16, 14, 8, 70])
 
     # 5. Tavsiyalar ochilishi
     rrows = [[r.title, f"https://youtu.be/{r.video_key}" if r.video_key else "", round(float(r.duration or 0) / 60, 1),
@@ -765,7 +825,7 @@ async def handle_feed_admin(message: types.Message):
             FSInputFile(path),
             caption=(f"📊 Tilmochbek hisobot\nFoydalanuvchilar: {s['users']} (to'lagan: {s['paying']})\n"
                      f"So'rovlar: {s['jobs']} (muvaffaqiyatli: {s['ok']})\nNoyob videolar: {s['videos']}\n\n"
-                     "Varaqlar: Xulosa · Videolar · Havolalar · So'rovlar · Foydalanuvchilar · Tavsiyalar"))
+                     "Varaqlar: Xulosa · Videolar · Havolalar · So'rovlar · Foydalanuvchilar · Harakatlar · Tavsiyalar"))
     finally:
         try:
             os.remove(path)

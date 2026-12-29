@@ -151,7 +151,7 @@ def test_service_pipeline_cleanup_and_failure(env, monkeypatch):
         monkeypatch.setattr(svc, "download_youtube_audio", fake_audio)
         monkeypatch.setattr(svc, "download_youtube_video_stream", fake_video)
         monkeypatch.setattr(svc, "transcribe_audio", lambda p, k: [{"start": 0, "end": 1, "text": "hi"}])
-        monkeypatch.setattr(svc, "translate_segments", lambda s, l: [dict(x, translated="salom") for x in s])
+        monkeypatch.setattr(svc, "translate_segments", lambda s, l: [dict(x, translated="salom", tts_text="salom") for x in s])
         monkeypatch.setattr(svc, "synthesize_uzbek_speech", fake_tts)
         monkeypatch.setattr(svc, "process_dubbed_video", fake_mix)
         monkeypatch.setattr(svc, "save_cached_dub", lambda **k: calls.append("cache"))

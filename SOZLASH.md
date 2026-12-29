@@ -8,12 +8,13 @@
 4. Video qo'shish: guruhga videoni YouTube havolasi yozilgan caption bilan tashlang.
    Ayol ovozi bo'lsa `ayol` so'zini qo'shing. Boshqa qator video nomi bo'ladi.
 
-## 2. Google Sheets jurnali
-1. Yangi jadval → Kengaytmalar → Apps Script. `sheets/Code.gs` matnini qo'ying, `SECRET` ni o'zgartiring.
-2. Deploy → New deployment → Web app. Execute as: Me. Who has access: Anyone.
-3. Railway → Variables: `SHEETS_WEBHOOK_URL` = web app havolasi, `SHEETS_SECRET` = o'sha maxfiy so'z.
+## 2. Google Sheets va yashirin dashboard
+1. https://sheets.new → Kengaytmalar → Apps Script. Ichini o'chirib, `sheets/Code.gs` matnini qo'ying, `SECRET` ni o'zingiz o'ylagan uzun so'zga almashtiring, saqlang.
+2. Deploy → New deployment → Web app. Execute as: **Me**. Who has access: **Anyone**. Bu havola faqat bot yozishi uchun.
+3. Railway → Variables: `SHEETS_WEBHOOK_URL` = shu havola, `SHEETS_SECRET` = o'sha so'z.
+4. Yana Deploy → **New deployment** → Web app. Execute as: **Me**. Who has access: **Only myself**. Bu havola sizning dashboard saytingiz: telefon va noutbukda xatcho'p qilib qo'ying, hech kimga bermang.
 
-Sozlanmagan bo'lsa bot avvalgidek ishlayveradi.
+Ma'lumot har 10 daqiqada yangilanadi. Sozlanmagan bo'lsa bot avvalgidek ishlayveradi.
 
 ## 3. Relay (noutbuk)
 `relay/yuklovchi.py` yangilandi: noutbukda uni yopib qayta ishga tushiring.

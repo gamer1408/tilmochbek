@@ -137,3 +137,62 @@ def test_download_retries_without_cookies(monkeypatch, tmp_path):
     with pytest.raises(RuntimeError):
         d._with_retries(private, "u", tmp_path)
     assert len(seen) == 1
+
+
+def test_dashboard_stats():
+    import asyncio, uuid
+    from backend import sheets
+    from backend.db import init_db, get_db_context
+    from backend.models import User, Payment
+
+    async def run():
+        await init_db()
+        before = await sheets.build_stats()
+        async with get_db_context() as db:
+            u = User(full_name="Dash", signup_source="ig")
+            db.add(u)
+            await db.flush()
+            db.add(Payment(id=uuid.uuid4().hex, user_id=u.id, plan="weekly", amount=19900, status="paid"))
+            await db.commit()
+        return before, await sheets.build_stats()
+
+    before, after = asyncio.run(run())
+    i = 1 + sheets.STAT_KEYS.index("revenue")
+    assert sum(r[i] for r in after["monthly"]) - sum(r[i] for r in before["monthly"]) == 19900
+    assert sum(r[1] for r in after["daily"]) - sum(r[1] for r in before["daily"]) == 1
+    assert any(r[1] == "ig" for r in after["sources"])
+    assert "Dash" not in str(after)
+
+
+def test_feed_has_full_user_history():
+    import asyncio, types, uuid
+    from openpyxl import load_workbook
+    from backend import sheets, funnel
+    from backend.db import init_db, get_db_context
+    from backend.models import User, Payment, PartnerWaitlist
+
+    async def run():
+        await init_db()
+        tg = 777000111
+        async with get_db_context() as db:
+            u = User(full_name="=HYPERLINK(1)", telegram_id=tg, quiz_goal="study")
+            db.add(u)
+            await db.flush()
+            db.add(Payment(id=uuid.uuid4().hex, user_id=u.id, plan="weekly", amount=19900, status="review"))
+            db.add(PartnerWaitlist(telegram_id=tg))
+            await db.commit()
+        sheets._record("tugma", types.SimpleNamespace(id=tg, full_name="x"), "q:g:study")
+        path, _ = await funnel.build_feed_xlsx()
+        return tg, path
+
+    tg, path = asyncio.run(run())
+    wb = load_workbook(path)
+    ws = wb["Foydalanuvchilar"]
+    head = [c.value for c in ws[1]]
+    row = next(r for r in ws.iter_rows(min_row=2) if r[head.index("Telegram ID")].value == tg)
+    get = lambda name: row[head.index(name)]
+    assert get("Ism").data_type != "f"
+    assert get("To'lovni boshlagan").value and not get("Birinchi to'lov tasdiqlangan").value
+    assert get("Hamkorlikka yozilgan").value
+    assert get("Tugma bosgan").value == 1 and "q:g:study" in get("Harakatlar tarixi").value
+    assert any(r[3] == tg for r in wb["Harakatlar"].iter_rows(min_row=2, values_only=True))

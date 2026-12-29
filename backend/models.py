@@ -207,3 +207,14 @@ class LinkEvent(Base):
     error = Column(String(500), nullable=True)
     created_at = Column(DateTime, default=datetime.datetime.utcnow, index=True)
     updated_at = Column(DateTime, nullable=True)
+
+
+class ActionLog(Base):
+    """Botdagi har bir xabar va tugma bosilishi (/feed hisobotidagi «Harakatlar» varag'i uchun)."""
+    __tablename__ = "action_logs"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    telegram_id = Column(BigInteger, nullable=False, index=True)
+    kind = Column(String(16), nullable=False)          # tugma | xabar
+    detail = Column(String(500), default="")
+    created_at = Column(DateTime, default=datetime.datetime.utcnow, index=True)
